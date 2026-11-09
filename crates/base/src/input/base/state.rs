@@ -580,6 +580,7 @@ pub struct InputBaseState<M: InputModeKind> {
     /// The size of the scrollable content.
     pub(crate) scroll_size: gpui::Size<Pixels>,
     pub(super) editor_scrollbar_snapshot: Cell<Option<EditorScrollbarSnapshot>>,
+    pub(super) scrollbar_visible: bool,
     /// Overview ruler marks in display rows, kept between frames.
     pub(super) overview_ruler_rows: std::cell::RefCell<OverviewRulerRows>,
     pub(super) scrollbar_placement: ScrollbarPlacement,
@@ -926,7 +927,7 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// thumb inside every text field, which is a control the field does not
     /// have.
     pub(crate) fn shows_scrollbar(&self) -> bool {
-        self.is_multi_line()
+        self.is_multi_line() && self.scrollbar_visible
     }
 
     pub fn is_multi_line(&self) -> bool {
@@ -1126,6 +1127,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             last_synced_handle_y: Cell::new(px(0.)),
             scroll_height_f64: 0.0,
             editor_scrollbar_snapshot: Cell::new(None),
+            scrollbar_visible: true,
             overview_ruler_rows: Default::default(),
             scrollbar_placement: ScrollbarPlacement::default(),
             gutter_side: Side::Left,
@@ -8102,6 +8104,11 @@ mod tests {
         multi
             .input
             .update(cx, |state, _| assert!(state.shows_scrollbar()));
+
+        let hidden = InputView::build_textarea(cx, |state| state.scrollbar_visible(false));
+        hidden
+            .input
+            .update(cx, |state, _| assert!(!state.shows_scrollbar()));
     }
 
     #[gpui::test]
@@ -14712,6 +14719,16 @@ impl<M: crate::input::MultiLineMode> InputBaseState<M> {
     ) {
         self.gutter_order = GutterColumn::order(columns);
         cx.notify();
+    }
+
+    /// Set whether the scrollbar is visible, default is `true`.
+    ///
+    /// The scroll position still moves with the wheel, the caret and the
+    /// scroll handle. Turn it off where the owner draws a scrollbar of its
+    /// own, like an overview map shared by editors that track one handle.
+    pub fn scrollbar_visible(mut self, visible: bool) -> Self {
+        self.scrollbar_visible = visible;
+        self
     }
 
     /// Set the soft wrap mode, default is true.
