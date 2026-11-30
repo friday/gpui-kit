@@ -3,10 +3,11 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ClickEvent, FocusHandle, InteractiveElement as _, IntoElement, KeyBinding,
-    MouseButton, ParentElement, Pixels, RenderOnce, StyleRefinement, Styled, Window, anchored, div,
-    point, prelude::FluentBuilder as _, px,
+    ParentElement, Pixels, RenderOnce, StyleRefinement, Styled, Window, anchored, div, point,
+    prelude::FluentBuilder as _, px,
 };
 
+use crate::backdrop_press::{Dismiss, clear_press, hold_backdrop_press, use_backdrop_press};
 use crate::{FocusTrapElement as _, StyledExt as _, actions::Cancel};
 
 const CONTEXT: &str = "Sheet";
@@ -113,8 +114,10 @@ impl Styled for Sheet {
 }
 
 impl RenderOnce for Sheet {
-    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let viewport = window.viewport_size();
+        let overlay_press = use_backdrop_press("sheet-overlay-press", window, cx);
+        let escape_press = overlay_press.clone();
         let request_close = self.request_close;
         let on_close = self.on_close;
         let escape_request = request_close.clone();
@@ -134,31 +137,21 @@ impl RenderOnce for Sheet {
                 .focus_trap("sheet", &self.focus)
                 .on_action(move |_: &Cancel, window, cx| {
                     cx.propagate();
+                    clear_press(&escape_press, cx);
                     close(&escape_request, &escape_notify, window, cx);
                 })
                 .when_some(self.overlay, |this, overlay| {
-                    let request_close = request_close.clone();
-                    let on_close = on_close.clone();
-                    let dismiss_before_y = self.dismiss_before_y;
-                    let overlay_interactive = self.overlay_interactive;
-                    let overlay_closable = self.overlay_closable;
-                    this.child(overlay).child(div().absolute().inset_0().when(
-                        overlay_interactive,
-                        |this| {
-                            this.on_any_mouse_down(move |event, window, cx| {
-                                if !overlay_interactive {
-                                    return;
-                                }
-                                if dismiss_before_y.is_some_and(|top| event.position.y < top) {
-                                    return;
-                                }
-                                cx.stop_propagation();
-                                if overlay_closable && event.button == MouseButton::Left {
-                                    close(&request_close, &on_close, window, cx);
-                                }
-                            })
-                        },
-                    ))
+                    let dismiss = self.overlay_closable.then(|| -> Dismiss {
+                        Rc::new(move |window, cx| close(&request_close, &on_close, window, cx))
+                    });
+                    this.child(overlay).when(self.overlay_interactive, |this| {
+                        this.child(hold_backdrop_press(
+                            div().absolute().inset_0(),
+                            overlay_press,
+                            self.dismiss_before_y.unwrap_or_default(),
+                            dismiss,
+                        ))
+                    })
                 })
                 .children(self.surface)
                 .refine_style(&self.style),
@@ -170,6 +163,8 @@ impl RenderOnce for Sheet {
 mod tests {
     use super::*;
     use gpui::{Context, Render, point, px};
+    #[cfg(not(any(target_os = "windows", target_family = "wasm")))]
+    use gpui::{Modifiers, MouseButton};
     use std::{cell::RefCell, rc::Rc};
 
     struct Harness {
@@ -264,6 +259,43 @@ mod tests {
         cx.simulate_click(point(px(20.), px(20.)), Default::default());
         assert!(events.borrow().is_empty());
         cx.simulate_click(point(px(20.), px(80.)), Default::default());
+        assert_eq!(&*events.borrow(), &["request", "closed"]);
+    }
+
+    /// The test platform's `start_window_move` is `unimplemented!()`, so an
+    /// overlay drag that reaches it shows up as this panic.
+    #[cfg(not(any(target_os = "windows", target_family = "wasm")))]
+    #[gpui::test]
+    #[should_panic(expected = "not implemented")]
+    fn dragging_the_overlay_moves_the_window(cx: &mut gpui::TestAppContext) {
+        let (cx, _) = harness(cx, true);
+        let at = point(px(20.), px(20.));
+
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(
+            point(at.x, at.y + px(40.)),
+            Some(MouseButton::Left),
+            Modifiers::default(),
+        );
+    }
+
+    /// The press waits for its release, which closes the sheet once however
+    /// little the hand drifted.
+    #[cfg(not(any(target_os = "windows", target_family = "wasm")))]
+    #[gpui::test]
+    fn an_overlay_press_closes_the_sheet_once_on_its_release(cx: &mut gpui::TestAppContext) {
+        let (cx, events) = harness(cx, true);
+        let at = point(px(20.), px(20.));
+        let drifted = point(at.x + px(2.), at.y + px(2.));
+
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(drifted, Some(MouseButton::Left), Modifiers::default());
+        assert!(
+            events.borrow().is_empty(),
+            "the press closed the sheet before its release"
+        );
+        cx.simulate_mouse_up(drifted, MouseButton::Left, Modifiers::default());
+
         assert_eq!(&*events.borrow(), &["request", "closed"]);
     }
 }

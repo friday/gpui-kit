@@ -13,6 +13,7 @@ use gpui::{
 use smallvec::SmallVec;
 
 use crate::actions::{Cancel, Confirm};
+use crate::backdrop_press::{Dismiss, clear_press, hold_backdrop_press, use_backdrop_press};
 use crate::{FocusTrapElement as _, StyledExt as _};
 
 const CONTEXT: &str = "Dialog";
@@ -84,6 +85,38 @@ fn request_open_change(
     } else if let Some(callback) = callback {
         callback(open, reason, window, cx);
     }
+}
+
+/// Ends a dialog as a press on its backdrop does, when its cancel decision
+/// lets the press through.
+fn dismiss_from_backdrop(
+    cancel: &Decision,
+    handle: &Option<DialogHandle>,
+    change: &Option<OpenChange>,
+    request_close: &CloseRequest,
+    closed: &Closed,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    // A press can outlive the dialog it belongs to, closed by a script or a
+    // key in the same frame. That release must not close it a second time.
+    if handle.as_ref().is_some_and(|handle| !handle.is_open()) {
+        return;
+    }
+    let event = ClickEvent::default();
+    if !cancel(&event, window, cx) {
+        return;
+    }
+    request_open_change(
+        handle,
+        change,
+        false,
+        DialogChangeReason::BackdropPress,
+        window,
+        cx,
+    );
+    request_close(false, window, cx);
+    closed(&event, window, cx);
 }
 
 pub fn init(cx: &mut App) {
@@ -530,7 +563,7 @@ impl ParentElement for Dialog {
 }
 
 impl RenderOnce for Dialog {
-    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let open = self
             .handle
             .as_ref()
@@ -550,6 +583,7 @@ impl RenderOnce for Dialog {
         let escape_change = self.on_open_change.clone();
         let confirm_change = self.on_open_change.clone();
         let backdrop_change = self.on_open_change.clone();
+        let backdrop_press = use_backdrop_press(("dialog-backdrop-press", self.layer), window, cx);
         let viewport = window.viewport_size();
 
         crate::stacking::deferred_dialog(
@@ -579,9 +613,12 @@ impl RenderOnce for Dialog {
                         let request_cancel = request_close.clone();
                         let request_confirm = request_close.clone();
                         let closed_cancel = closed.clone();
+                        let cancel_press = backdrop_press.clone();
+                        let confirm_press = backdrop_press.clone();
                         this.on_action(move |_: &Cancel, window, cx| {
                             let event = ClickEvent::default();
                             if cancel(&event, window, cx) {
+                                clear_press(&cancel_press, cx);
                                 request_open_change(
                                     &escape_handle,
                                     &escape_change,
@@ -597,6 +634,7 @@ impl RenderOnce for Dialog {
                         .on_action(move |_: &Confirm, window, cx| {
                             let event = ClickEvent::default();
                             if confirm(&event, window, cx) {
+                                clear_press(&confirm_press, cx);
                                 request_open_change(
                                     &confirm_handle,
                                     &confirm_change,
@@ -614,36 +652,29 @@ impl RenderOnce for Dialog {
                         let cancel = self.on_cancel.clone();
                         let closed = self.on_close.clone();
                         let request_close = request_close.clone();
+                        let dismiss = overlay_closable.then(|| -> Dismiss {
+                            Rc::new(move |window, cx| {
+                                dismiss_from_backdrop(
+                                    &cancel,
+                                    &backdrop_handle,
+                                    &backdrop_change,
+                                    &request_close,
+                                    &closed,
+                                    window,
+                                    cx,
+                                )
+                            })
+                        });
                         this.child(
-                            div()
+                            hold_backdrop_press(
                                 // The backdrop covers the host, so a caller's
                                 // `absolute()` surface has a box to fill.
-                                .absolute()
-                                .inset_0()
-                                .on_any_mouse_down(move |event, window, cx| {
-                                    if event.position.y < dismiss_below_y {
-                                        return;
-                                    }
-                                    let button = event.button;
-                                    cx.stop_propagation();
-                                    let event = ClickEvent::default();
-                                    if button == MouseButton::Left
-                                        && overlay_closable
-                                        && cancel(&event, window, cx)
-                                    {
-                                        request_open_change(
-                                            &backdrop_handle,
-                                            &backdrop_change,
-                                            false,
-                                            DialogChangeReason::BackdropPress,
-                                            window,
-                                            cx,
-                                        );
-                                        request_close(false, window, cx);
-                                        closed(&event, window, cx);
-                                    }
-                                })
-                                .child(backdrop),
+                                div().absolute().inset_0(),
+                                backdrop_press.clone(),
+                                dismiss_below_y,
+                                dismiss,
+                            )
+                            .child(backdrop),
                         )
                     })
                     .children(self.popup)
@@ -658,7 +689,9 @@ impl RenderOnce for Dialog {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{Context, Render, point};
+    #[cfg(not(any(target_os = "windows", target_family = "wasm")))]
+    use gpui::Modifiers;
+    use gpui::{Context, Render, Size, point};
     use std::{cell::RefCell, rc::Rc};
 
     #[gpui::test]
@@ -871,15 +904,33 @@ mod tests {
         );
     }
 
-    /// The backdrop sits under the popup, so a press on the popup must not
-    /// reach it and dismiss the dialog.
-    #[gpui::test]
-    fn pressing_the_popup_does_not_dismiss(cx: &mut gpui::TestAppContext) {
-        struct Harness(DialogHandle);
+    /// Renders a dialog over the whole window with a backdrop, a centred
+    /// surface, and the window's size, once drawn. A dialog that ignores a
+    /// backdrop press lets a test tell a vetoed dismissal from a lost one.
+    fn open_backdrop_dialog(
+        cx: &mut gpui::TestAppContext,
+        closes_on_backdrop: bool,
+    ) -> (DialogHandle, Size<Pixels>, &mut gpui::VisualTestContext) {
+        open_banded_backdrop_dialog(cx, closes_on_backdrop, px(0.))
+    }
+
+    /// A dialog whose backdrop leaves a title band above `dismiss_below_y`.
+    fn open_banded_backdrop_dialog(
+        cx: &mut gpui::TestAppContext,
+        closes_on_backdrop: bool,
+        dismiss_below_y: Pixels,
+    ) -> (DialogHandle, Size<Pixels>, &mut gpui::VisualTestContext) {
+        struct Harness {
+            handle: DialogHandle,
+            closes_on_backdrop: bool,
+            dismiss_below_y: Pixels,
+        }
         impl Render for Harness {
             fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 Dialog::new(cx)
-                    .handle(self.0.clone())
+                    .handle(self.handle.clone())
+                    .close_on_backdrop_press(self.closes_on_backdrop)
+                    .dismiss_below_y(self.dismiss_below_y)
                     .backdrop(div().absolute().size_full())
                     .popup(DialogPopup::new().size(px(100.)))
             }
@@ -889,12 +940,24 @@ mod tests {
         let handle = DialogHandle::new(true);
         let (_, cx) = cx.add_window_view({
             let handle = handle.clone();
-            move |_, _| Harness(handle)
+            move |_, _| Harness {
+                handle,
+                closes_on_backdrop,
+                dismiss_below_y,
+            }
         });
         let viewport = cx.update(|window, cx| {
             window.draw(cx).clear(cx);
             window.viewport_size()
         });
+        (handle, viewport, cx)
+    }
+
+    /// The backdrop sits under the popup, so a press on the popup must not
+    /// reach it and dismiss the dialog.
+    #[gpui::test]
+    fn pressing_the_popup_does_not_dismiss(cx: &mut gpui::TestAppContext) {
+        let (handle, viewport, cx) = open_backdrop_dialog(cx, true);
 
         cx.simulate_click(
             point(viewport.width / 2., viewport.height / 2.),
@@ -907,6 +970,385 @@ mod tests {
 
         cx.simulate_click(point(px(5.), px(5.)), Default::default());
         assert!(!handle.is_open(), "a press on the backdrop still dismisses");
+    }
+
+    /// A second button's press must not end the left press a backdrop drag is
+    /// waiting on, or the click that follows it is lost. Where a click closes
+    /// the dialog, a right press opens no window menu either, which the test
+    /// window would show as a panic.
+    #[cfg(not(any(target_os = "windows", target_family = "wasm")))]
+    #[gpui::test]
+    fn another_buttons_press_keeps_a_held_backdrop_press(cx: &mut gpui::TestAppContext) {
+        let (handle, _, cx) = open_backdrop_dialog(cx, true);
+        let at = point(px(20.), px(20.));
+
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+        cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+
+        assert!(!handle.is_open(), "another button's press lost the click");
+    }
+
+    /// Another button's release must not take the left press a backdrop drag
+    /// is waiting on, or the click that follows it is lost.
+    #[cfg(not(any(target_os = "windows", target_family = "wasm")))]
+    #[gpui::test]
+    fn another_buttons_release_keeps_a_held_backdrop_press(cx: &mut gpui::TestAppContext) {
+        let (handle, _, cx) = open_backdrop_dialog(cx, true);
+        let at = point(px(20.), px(20.));
+
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
+        cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+
+        assert!(!handle.is_open(), "another button's release lost the click");
+    }
+
+    /// A desktop backdrop press outside Windows is held so that it can move
+    /// the window, so the release has to be the click, however little the
+    /// hand drifted.
+    #[cfg(not(any(target_os = "windows", target_family = "wasm")))]
+    #[gpui::test]
+    fn a_backdrop_click_that_drifted_still_dismisses(cx: &mut gpui::TestAppContext) {
+        let (handle, _, cx) = open_backdrop_dialog(cx, true);
+        let at = point(px(20.), px(20.));
+        let drifted = point(at.x + px(2.), at.y + px(2.));
+
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(drifted, Some(MouseButton::Left), Modifiers::default());
+        assert!(
+            handle.is_open(),
+            "the press dismissed the dialog before its release"
+        );
+        cx.simulate_mouse_up(drifted, MouseButton::Left, Modifiers::default());
+
+        assert!(!handle.is_open(), "the drifted click did not dismiss");
+    }
+
+    /// The release of a backdrop press that crossed onto the dialog is still
+    /// the click that dismisses.
+    #[cfg(not(any(target_os = "windows", target_family = "wasm")))]
+    #[gpui::test]
+    fn a_backdrop_press_released_on_the_dialog_dismisses(cx: &mut gpui::TestAppContext) {
+        let (handle, viewport, cx) = open_backdrop_dialog(cx, true);
+        let surface = point(viewport.width / 2., viewport.height / 2.);
+        let beside = point(surface.x - px(52.), surface.y);
+
+        cx.simulate_mouse_down(beside, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(surface, Some(MouseButton::Left), Modifiers::default());
+        cx.simulate_mouse_up(surface, MouseButton::Left, Modifiers::default());
+
+        assert!(
+            !handle.is_open(),
+            "the release on the dialog did not dismiss"
+        );
+    }
+
+    /// A key pressed between a backdrop press and its release turns hover
+    /// off, and the release must still be the click that dismisses.
+    #[cfg(not(any(target_os = "windows", target_family = "wasm")))]
+    #[gpui::test]
+    fn a_key_between_a_backdrop_press_and_its_release_still_dismisses(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{KeyDownEvent, KeyUpEvent, Keystroke};
+
+        let (handle, _, cx) = open_backdrop_dialog(cx, true);
+        let at = point(px(20.), px(20.));
+        let keystroke = Keystroke::parse("a").unwrap();
+
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        cx.simulate_event(KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(KeyUpEvent { keystroke });
+        cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+
+        assert!(!handle.is_open(), "a key press lost the click");
+    }
+
+    /// The test platform's `start_window_move` is `unimplemented!()`, so a
+    /// backdrop drag that reaches it shows up as this panic.
+    #[cfg(not(any(target_os = "windows", target_family = "wasm")))]
+    #[gpui::test]
+    #[should_panic(expected = "not implemented")]
+    fn dragging_the_backdrop_moves_the_window(cx: &mut gpui::TestAppContext) {
+        let (_, _, cx) = open_backdrop_dialog(cx, true);
+        let at = point(px(20.), px(20.));
+        let away = point(at.x + px(40.), at.y);
+
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(away, Some(MouseButton::Left), Modifiers::default());
+    }
+
+    /// The two backdrops that are the window's handle at `(20, 20)`: the
+    /// title band above the dismiss line of one that closes the dialog, and
+    /// anywhere on one that closes nothing.
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_family = "wasm")))]
+    const HANDLE_BACKDROPS: [(bool, Pixels); 2] = [(true, px(40.)), (false, px(0.))];
+
+    /// Presses a dialog's backdrop at `(20, 20)` once, then a second time as
+    /// the second press of a double click, and leaves that press held.
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_family = "wasm")))]
+    fn press_the_backdrop_twice(
+        cx: &mut gpui::TestAppContext,
+        closes_on_backdrop: bool,
+        dismiss_below_y: Pixels,
+    ) -> (
+        DialogHandle,
+        gpui::Point<Pixels>,
+        &mut gpui::VisualTestContext,
+    ) {
+        use gpui::MouseDownEvent;
+
+        let (handle, _, cx) = open_banded_backdrop_dialog(cx, closes_on_backdrop, dismiss_below_y);
+        let at = point(px(20.), px(20.));
+        cx.simulate_click(at, Modifiers::default());
+        cx.simulate_event(MouseDownEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers: Modifiers::default(),
+            click_count: 2,
+            first_mouse: false,
+        });
+        (handle, at, cx)
+    }
+
+    /// A title bar zooms on the release of a double click, so the second
+    /// press can still become a window move. The test platform's `zoom` is
+    /// `unimplemented!()`, so a zoom on the press shows up as a panic.
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_family = "wasm")))]
+    #[gpui::test]
+    fn a_backdrop_double_click_waits_for_its_release(cx: &mut gpui::TestAppContext) {
+        for (closes, line) in HANDLE_BACKDROPS {
+            let (handle, _, _) = press_the_backdrop_twice(cx, closes, line);
+            assert!(handle.is_open(), "a click that zooms dismissed");
+        }
+    }
+
+    /// Releases the second press of a double click on a backdrop. The test
+    /// platform's `zoom` is `unimplemented!()`, so a zoom shows up as a
+    /// panic. macOS calls `titlebar_double_click` instead, a no-op on the
+    /// test platform.
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_family = "wasm")))]
+    fn double_click_the_backdrop(
+        cx: &mut gpui::TestAppContext,
+        closes_on_backdrop: bool,
+        dismiss_below_y: Pixels,
+    ) {
+        use gpui::MouseUpEvent;
+
+        let (_, at, cx) = press_the_backdrop_twice(cx, closes_on_backdrop, dismiss_below_y);
+        cx.simulate_event(MouseUpEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers: Modifiers::default(),
+            click_count: 2,
+        });
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_family = "wasm")))]
+    #[gpui::test]
+    #[should_panic(expected = "not implemented")]
+    fn double_clicking_the_backdrop_title_band_zooms_the_window(cx: &mut gpui::TestAppContext) {
+        let (closes, line) = HANDLE_BACKDROPS[0];
+        double_click_the_backdrop(cx, closes, line);
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_family = "wasm")))]
+    #[gpui::test]
+    #[should_panic(expected = "not implemented")]
+    fn double_clicking_a_backdrop_that_closes_nothing_zooms_the_window(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (closes, line) = HANDLE_BACKDROPS[1];
+        double_click_the_backdrop(cx, closes, line);
+    }
+
+    /// Right-presses a dialog's backdrop at `(20, 20)`. The test platform's
+    /// `show_window_menu` is `unimplemented!()`, so the window menu shows up
+    /// as a panic.
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_family = "wasm")))]
+    fn right_press_the_backdrop(
+        cx: &mut gpui::TestAppContext,
+        closes_on_backdrop: bool,
+        dismiss_below_y: Pixels,
+    ) {
+        let (_, _, cx) = open_banded_backdrop_dialog(cx, closes_on_backdrop, dismiss_below_y);
+        cx.simulate_mouse_down(
+            point(px(20.), px(20.)),
+            MouseButton::Right,
+            Modifiers::default(),
+        );
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_family = "wasm")))]
+    #[gpui::test]
+    #[should_panic(expected = "not implemented")]
+    fn a_right_press_on_the_backdrop_title_band_opens_the_window_menu(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (closes, line) = HANDLE_BACKDROPS[0];
+        right_press_the_backdrop(cx, closes, line);
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_family = "wasm")))]
+    #[gpui::test]
+    #[should_panic(expected = "not implemented")]
+    fn a_right_press_on_a_backdrop_that_closes_nothing_opens_the_window_menu(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (closes, line) = HANDLE_BACKDROPS[1];
+        right_press_the_backdrop(cx, closes, line);
+    }
+
+    /// A press that began on the dialog's surface is not a press on the
+    /// backdrop, so dragging it across the dim area must leave the window
+    /// where it is.
+    #[cfg(not(any(target_os = "windows", target_family = "wasm")))]
+    #[gpui::test]
+    fn dragging_a_press_from_the_surface_does_not_move_the_window(cx: &mut gpui::TestAppContext) {
+        let (handle, viewport, cx) = open_backdrop_dialog(cx, true);
+        let surface = point(viewport.width / 2., viewport.height / 2.);
+        let backdrop = point(px(5.), px(5.));
+
+        cx.simulate_mouse_down(surface, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(backdrop, Some(MouseButton::Left), Modifiers::default());
+        cx.simulate_mouse_up(backdrop, MouseButton::Left, Modifiers::default());
+
+        assert!(
+            handle.is_open(),
+            "a press on the surface dismissed the dialog"
+        );
+    }
+
+    /// A press that starts beside the surface and ends on it is gone with its
+    /// release, so dragging a later press out of the surface moves no window.
+    /// A vetoed dismissal is how that press ends without closing the dialog.
+    #[cfg(not(any(target_os = "windows", target_family = "wasm")))]
+    #[gpui::test]
+    fn a_backdrop_press_that_ends_on_the_surface_is_not_kept(cx: &mut gpui::TestAppContext) {
+        let (handle, viewport, cx) = open_backdrop_dialog(cx, false);
+        let surface = point(viewport.width / 2., viewport.height / 2.);
+        let beside = point(surface.x - px(52.), surface.y);
+        let backdrop = point(px(5.), px(5.));
+
+        cx.simulate_mouse_down(beside, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(surface, Some(MouseButton::Left), Modifiers::default());
+        cx.simulate_mouse_up(surface, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_down(surface, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(backdrop, Some(MouseButton::Left), Modifiers::default());
+
+        assert!(
+            handle.is_open(),
+            "the press on the surface dismissed the dialog"
+        );
+    }
+
+    /// A dialog that closes while a backdrop press is held reports that close
+    /// once, not again when the press is released.
+    #[cfg(not(any(target_os = "windows", target_family = "wasm")))]
+    #[gpui::test]
+    fn a_release_after_a_close_does_not_close_the_dialog_again(cx: &mut gpui::TestAppContext) {
+        use gpui::{KeyDownEvent, Keystroke};
+
+        struct Harness {
+            focus: FocusHandle,
+            closes: Rc<Cell<usize>>,
+        }
+        impl Render for Harness {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let closes = self.closes.clone();
+                Dialog::new(cx)
+                    .focus_handle(self.focus.clone())
+                    .on_close(move |_, _, _| closes.set(closes.get() + 1))
+                    .backdrop(div().absolute().size_full())
+            }
+        }
+
+        cx.update(crate::init);
+        let closes = Rc::new(Cell::new(0));
+        let (view, cx) = cx.add_window_view({
+            let closes = closes.clone();
+            move |_, cx| Harness {
+                focus: cx.focus_handle(),
+                closes,
+            }
+        });
+        cx.update(|window, cx| {
+            view.read(cx).focus.clone().focus(window, cx);
+            window.draw(cx).clear(cx);
+        });
+        let at = point(px(20.), px(20.));
+        let keystroke = Keystroke::parse("escape").unwrap();
+
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        cx.simulate_event(KeyDownEvent {
+            keystroke,
+            is_held: false,
+            prefer_character_input: false,
+        });
+        assert_eq!(closes.get(), 1, "Escape did not close the dialog");
+        cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+
+        assert_eq!(closes.get(), 1, "the release closed the dialog again");
+    }
+
+    /// A handle that closes a dialog between its backdrop press and release
+    /// keeps the release from reporting a close of its own.
+    #[cfg(not(any(target_os = "windows", target_family = "wasm")))]
+    #[gpui::test]
+    fn a_release_after_the_handle_closed_reports_no_close(cx: &mut gpui::TestAppContext) {
+        use gpui::{MouseUpEvent, PlatformInput};
+
+        struct Harness {
+            handle: DialogHandle,
+            closes: Rc<Cell<usize>>,
+        }
+        impl Render for Harness {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let closes = self.closes.clone();
+                Dialog::new(cx)
+                    .handle(self.handle.clone())
+                    .on_close(move |_, _, _| closes.set(closes.get() + 1))
+                    .backdrop(div().absolute().size_full())
+            }
+        }
+
+        cx.update(crate::init);
+        let handle = DialogHandle::new(true);
+        let closes = Rc::new(Cell::new(0));
+        let (_, cx) = cx.add_window_view({
+            let handle = handle.clone();
+            let closes = closes.clone();
+            move |_, _| Harness { handle, closes }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let at = point(px(20.), px(20.));
+
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        // Close and release in one update, so the release is dispatched while
+        // the frame that still holds the backdrop is the one being hit tested.
+        cx.update(|window, cx| {
+            handle.close(window, cx);
+            window.dispatch_event(
+                PlatformInput::MouseUp(MouseUpEvent {
+                    position: at,
+                    button: MouseButton::Left,
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                }),
+                cx,
+            );
+        });
+
+        assert_eq!(
+            closes.get(),
+            0,
+            "the release reported a close for a closed dialog"
+        );
     }
 
     #[gpui::test]
