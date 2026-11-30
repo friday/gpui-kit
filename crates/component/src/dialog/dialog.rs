@@ -738,7 +738,8 @@ impl RenderOnce for Dialog {
                     .w(view_size.width)
                     .h(view_size.height)
                     // The exit dims the rect the open backdrop dims, so it
-                    // starts one frame border inside the dialog's box.
+                    // starts one frame border inside the dialog's box and
+                    // rounds to the window's corners.
                     .when(fade_overlay, |this| {
                         this.child(
                             div()
@@ -747,6 +748,7 @@ impl RenderOnce for Dialog {
                                 .left(frame_insets.left - window_paddings.left)
                                 .w(frame_size.width)
                                 .h(frame_size.height)
+                                .corner_radii(crate::window_corner_radii(window, cx))
                                 .bg(overlay_color(true, cx)),
                         )
                     })
