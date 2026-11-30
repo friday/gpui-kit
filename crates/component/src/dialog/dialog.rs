@@ -737,8 +737,18 @@ impl RenderOnce for Dialog {
                     .when(!closing, |this| this.occlude())
                     .w(view_size.width)
                     .h(view_size.height)
+                    // The exit dims the rect the open backdrop dims, so it
+                    // starts one frame border inside the dialog's box.
                     .when(fade_overlay, |this| {
-                        this.child(div().absolute().inset_0().bg(overlay_color(true, cx)))
+                        this.child(
+                            div()
+                                .absolute()
+                                .top(frame_insets.top - window_paddings.top)
+                                .left(frame_insets.left - window_paddings.left)
+                                .w(frame_size.width)
+                                .h(frame_size.height)
+                                .bg(overlay_color(true, cx)),
+                        )
                     })
                     .child(
                         self.base
