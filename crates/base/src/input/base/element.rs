@@ -1257,6 +1257,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 state.update(cx, |state, _| {
                     state.auto_scroll.stop();
                     state.selecting = false;
+                    state.selecting_lines = false;
                     state.column_select_start = None;
                 });
             }
@@ -6272,8 +6273,11 @@ mod tests {
 
                 cx.simulate_click(on_number, gpui::Modifiers::default());
                 editor.read_with(&cx, |state, _| {
-                    let at = if side.is_left() { 0 } else { 3 };
-                    assert_eq!(state.selected_range(), at..at, "{side:?} gutter, {order:?}");
+                    assert_eq!(
+                        state.selected_range(),
+                        0..4,
+                        "a press on the line number selects its line: {side:?} gutter, {order:?}"
+                    );
                     assert!(
                         !state.display_map.is_folded_at(0),
                         "{side:?} gutter, {order:?}"
@@ -6447,7 +6451,7 @@ mod tests {
     fn a_click_lands_in_the_text_beside_a_gutter_on_either_side(cx: &mut TestAppContext) {
         let (editor, window) = decoration_editor(cx, "abcdef\nab", false);
         let mut cx = VisualTestContext::from_window(window.into(), cx);
-        for (side, gutter_click) in [(Side::Left, 7), (Side::Right, 9)] {
+        for side in [Side::Left, Side::Right] {
             let (in_text, in_gutter) = cx.update(|window, cx| {
                 editor.update(cx, |state, cx| {
                     state.set_gutter_side(side, cx);
@@ -6480,8 +6484,8 @@ mod tests {
             editor.read_with(&cx, |state, _| {
                 assert_eq!(
                     state.selected_range(),
-                    gutter_click..gutter_click,
-                    "{side:?} gutter"
+                    7..9,
+                    "a press on the line number selects its line: {side:?} gutter"
                 );
             });
         }
