@@ -230,14 +230,21 @@ impl DisplayMap {
     }
 
     /// The spacer rows that have a background, beside the buffer lines within
-    /// `lines`: the display rows they take, and the color.
+    /// `lines`: the display rows they take, the color, and whether it also
+    /// fills the gutter.
     pub(crate) fn spacer_backgrounds(
         &self,
         lines: Range<usize>,
-    ) -> impl Iterator<Item = (Range<usize>, gpui::Hsla)> + '_ {
+    ) -> impl Iterator<Item = (Range<usize>, gpui::Hsla, bool)> + '_ {
         self.spacer_map
             .runs_beside(lines)
-            .filter_map(|(start, run)| Some((start..start + run.rows, run.background?)))
+            .filter_map(|(start, run)| {
+                Some((
+                    start..start + run.rows,
+                    run.background?,
+                    run.background_in_gutter,
+                ))
+            })
     }
 
     /// The display row of text nearest a display row: the row itself when it

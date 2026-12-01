@@ -16,6 +16,7 @@ pub struct Spacer {
     rows: usize,
     above: bool,
     background: Option<Hsla>,
+    background_in_gutter: bool,
 }
 
 impl Spacer {
@@ -27,6 +28,7 @@ impl Spacer {
             rows,
             above: false,
             background: None,
+            background_in_gutter: true,
         }
     }
 
@@ -63,6 +65,20 @@ impl Spacer {
     pub fn with_background(mut self, color: Hsla) -> Self {
         self.background = Some(color);
         self
+    }
+
+    /// Whether the background also fills the rows' gutter, default true.
+    ///
+    /// Turn it off where the owner paints the gutter itself, so the
+    /// background stops where the gutter does.
+    pub fn with_background_in_gutter(mut self, in_gutter: bool) -> Self {
+        self.background_in_gutter = in_gutter;
+        self
+    }
+
+    /// Whether the background also fills the rows' gutter.
+    pub fn background_in_gutter(&self) -> bool {
+        self.background_in_gutter
     }
 }
 
