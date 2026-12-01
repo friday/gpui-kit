@@ -73,7 +73,8 @@ pub fn new_isolated_runtime() -> gpui_shell::anyhow::Result<std::rc::Rc<gpui_she
 /// finds its host with `window.root::<Root>()` and panics when the window is
 /// rooted at anything else. The runtime installs its own `ShellRoot` and cannot
 /// name `Root`, so the catalog that needs one supplies it here. `ShellRoot`
-/// keeps rendering inside it, and its own overlays with it.
+/// keeps rendering inside it, and its own overlays with it, their scrims kept
+/// to the frame `Root` draws.
 fn open_window_with_root(
     cx: &mut gpui_shell::gpui::App,
     options: gpui_shell::gpui::WindowOptions,
@@ -86,9 +87,27 @@ fn open_window_with_root(
 
     let handle = cx.open_window(with_title_bar(options), |window, cx| {
         let inner = build(window, cx);
+        if let Ok(shell) = inner.clone().downcast::<gpui_shell::ShellRoot>() {
+            shell.update(cx, |shell, _| shell.set_modal_frame(window_frame));
+        }
         cx.new(|cx| gpui_component::Root::new(inner, window, cx))
     })?;
     Ok(handle.into())
+}
+
+/// The content area of the frame `gpui_component::Root` draws, which keeps
+/// the shadow ring of a client-decorated window out from under a scrim.
+fn window_frame(
+    window: &gpui_shell::gpui::Window,
+    cx: &gpui_shell::gpui::App,
+) -> (
+    gpui_shell::gpui::Bounds<gpui_shell::gpui::Pixels>,
+    gpui_shell::gpui::Corners<gpui_shell::gpui::Pixels>,
+) {
+    (
+        gpui_component::window_content_bounds(window),
+        gpui_component::window_corner_radii(window, cx),
+    )
 }
 
 /// Hands the window chrome to `gpui_component::TitleBar`.

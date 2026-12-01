@@ -662,15 +662,7 @@ impl RenderOnce for Dialog {
                 window_paddings.left + window_paddings.right,
                 window_paddings.top + window_paddings.bottom,
             );
-        // The backdrop covers the content area only. The window surface extends
-        // past it by the shadow padding, and darkening that ring reads as a
-        // second shadow around the visible frame.
-        let frame_insets = crate::window_border::window_content_insets(window);
-        let frame_size = window.viewport_size()
-            - gpui::size(
-                frame_insets.left + frame_insets.right,
-                frame_insets.top + frame_insets.bottom,
-            );
+        let frame = crate::window_content_bounds(window);
         // The dialog keeps this much of the viewport clear around its edges,
         // so a small window shrinks the surface instead of letting it run off
         // the window. A dialog that fits keeps `margin_top` (a tenth of the
@@ -744,10 +736,10 @@ impl RenderOnce for Dialog {
                         this.child(
                             div()
                                 .absolute()
-                                .top(frame_insets.top - window_paddings.top)
-                                .left(frame_insets.left - window_paddings.left)
-                                .w(frame_size.width)
-                                .h(frame_size.height)
+                                .top(frame.top() - window_paddings.top)
+                                .left(frame.left() - window_paddings.left)
+                                .w(frame.size.width)
+                                .h(frame.size.height)
                                 .corner_radii(crate::window_corner_radii(window, cx))
                                 .bg(overlay_color(true, cx)),
                         )
@@ -769,10 +761,10 @@ impl RenderOnce for Dialog {
                                 this.backdrop(
                                     div()
                                         .absolute()
-                                        .top(frame_insets.top)
-                                        .left(frame_insets.left)
-                                        .w(frame_size.width)
-                                        .h(frame_size.height)
+                                        .top(frame.top())
+                                        .left(frame.left())
+                                        .w(frame.size.width)
+                                        .h(frame.size.height)
                                         .corner_radii(crate::window_corner_radii(window, cx))
                                         .window_control_area(WindowControlArea::Drag)
                                         .when(self.props.overlay_visible, |overlay| {

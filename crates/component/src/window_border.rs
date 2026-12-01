@@ -1,9 +1,9 @@
 // From:
 // https://github.com/zed-industries/zed/blob/56daba28d40301ee4c05546fadb691d070b7b2b6/crates/gpui/examples/window_shadow.rs
 use gpui::{
-    AnyElement, App, Corners, CursorStyle, Decorations, Edges, Hsla, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement, Pixels, Point, RenderOnce, ResizeEdge, Size,
-    Styled as _, Tiling, Window, div, point, prelude::FluentBuilder as _, px,
+    AnyElement, App, Bounds, Corners, CursorStyle, Decorations, Edges, Hsla,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement, Pixels, Point, RenderOnce,
+    ResizeEdge, Size, Styled as _, Tiling, Window, div, point, prelude::FluentBuilder as _, px,
 };
 
 use crate::ActiveTheme;
@@ -140,6 +140,16 @@ pub(crate) fn window_content_insets(window: &Window) -> Edges<Pixels> {
             insets
         }
     }
+}
+
+/// The visible frame's content area, in window coordinates: the viewport less
+/// [`window_content_insets`]. A modal scrim covers this rect, since dimming the
+/// shadow padding outside it reads as a second shadow around the frame.
+pub fn window_content_bounds(window: &Window) -> Bounds<Pixels> {
+    let insets = window_content_insets(window);
+    let size =
+        window.viewport_size() - gpui::size(insets.left + insets.right, insets.top + insets.bottom);
+    Bounds::new(point(insets.left, insets.top), size)
 }
 
 /// Per-side inset from the window bounds to the part of the window that is

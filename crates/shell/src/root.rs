@@ -15,9 +15,9 @@
 use std::{path::PathBuf, rc::Rc, time::Duration};
 
 use gpui::{
-    Anchor, AnyElement, AnyView, App, AppContext as _, ClickEvent, ClipboardItem, Context,
-    ElementId, Entity, FocusHandle, Global, Hsla, InteractiveElement as _, IntoElement, KeyBinding,
-    MouseButton, MouseDownEvent, ParentElement as _, Render, SharedString,
+    Anchor, AnyElement, AnyView, App, AppContext as _, Bounds, ClickEvent, ClipboardItem, Context,
+    Corners, ElementId, Entity, FocusHandle, Global, Hsla, InteractiveElement as _, IntoElement,
+    KeyBinding, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Render, SharedString,
     StatefulInteractiveElement as _, StyleRefinement, Styled as _, WeakFocusHandle, Window,
     actions, deferred, div, hsla, prelude::FluentBuilder as _, px,
 };
@@ -158,7 +158,14 @@ pub struct ShellRoot {
     /// The performance HUD, while a script has asked for one. See
     /// [`ShellRoot::show_fps_monitor`].
     fps_hud: Option<FpsHudRequest>,
+    /// The area the dialog and sheet scrims cover. See
+    /// [`ShellRoot::set_modal_frame`].
+    modal_frame: ModalFrame,
 }
+
+/// The part of a window its frame leaves to content, in window coordinates,
+/// and that part's corner radii. See [`ShellRoot::set_modal_frame`].
+pub type ModalFrame = fn(&Window, &App) -> (Bounds<Pixels>, Corners<Pixels>);
 
 /// Where the performance HUD sits over the window and how it behaves.
 ///
@@ -236,7 +243,19 @@ impl ShellRoot {
             next_toast_ordinal: 0,
             tooltip_overlay: cx.new(|_| TooltipOverlay::new().render_with(render_tooltip)),
             fps_hud: None,
+            modal_frame: viewport_frame,
         }
+    }
+
+    /// Keeps the dialog and sheet scrims to the area `frame` returns instead
+    /// of the whole viewport.
+    ///
+    /// Base's modal hosts span the whole window surface. A host that draws a
+    /// frame inside that surface, such as a client-side border with a shadow
+    /// ring around it, says here where the frame's content area is, since a
+    /// scrim over the ring reads as a second shadow.
+    pub fn set_modal_frame(&mut self, frame: ModalFrame) {
+        self.modal_frame = frame;
     }
 
     pub(crate) fn with_application(
@@ -610,6 +629,7 @@ impl ShellRoot {
     /// and closing through the root rather than through a per-dialog handle.
     fn dialog_layer(
         &self,
+        window: &Window,
         colors: &ColorTokens,
         radius: &RadiusTokens,
         spacing: &SpacingTokens,
@@ -617,6 +637,7 @@ impl ShellRoot {
     ) -> Vec<Dialog> {
         let root = cx.entity();
         let topmost_index = self.dialogs.len().saturating_sub(1);
+        let (frame, corners) = (self.modal_frame)(window, cx);
 
         self.dialogs
             .iter()
@@ -642,7 +663,16 @@ impl ShellRoot {
                         });
                     })
                     .when(topmost, |this| {
-                        this.backdrop(div().absolute().inset_0().bg(backdrop_color()))
+                        this.backdrop(
+                            div()
+                                .absolute()
+                                .top(frame.top())
+                                .left(frame.left())
+                                .w(frame.size.width)
+                                .h(frame.size.height)
+                                .corner_radii(corners)
+                                .bg(backdrop_color()),
+                        )
                     })
                     .popup(
                         div()
@@ -669,6 +699,7 @@ impl ShellRoot {
 
     fn sheet_layer(
         &self,
+        window: &Window,
         colors: &ColorTokens,
         spacing: &SpacingTokens,
         cx: &mut Context<Self>,
@@ -676,17 +707,28 @@ impl ShellRoot {
         let sheet = self.sheet.as_ref()?;
         let root = cx.entity();
         let placement = sheet.placement;
+        let (frame, corners) = (self.modal_frame)(window, cx);
         rebuild_script_overlay(&sheet.content, cx);
 
         Some(
             Sheet::new(cx)
+                .top(frame.top())
+                .left(frame.left())
+                .w(frame.size.width)
+                .h(frame.size.height)
                 .focus_handle(sheet.focus_handle.clone())
                 .request_close(move |window, cx| {
                     root.update(cx, |root, cx| {
                         root.close_sheet(window, cx);
                     });
                 })
-                .overlay(div().absolute().inset_0().bg(backdrop_color()))
+                .overlay(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .corner_radii(corners)
+                        .bg(backdrop_color()),
+                )
                 .surface(
                     v_flex()
                         .occlude()
@@ -869,8 +911,8 @@ impl Render for ShellRoot {
                     .clone()
                     .cached(StyleRefinement::default().size_full()),
             )
-            .children(self.sheet_layer(&colors, &spacing, cx))
-            .children(self.dialog_layer(&colors, &radius, &spacing, cx))
+            .children(self.sheet_layer(window, &colors, &spacing, cx))
+            .children(self.dialog_layer(window, &colors, &radius, &spacing, cx))
             .child(self.toast_layer(&colors, &radius, &spacing, cx))
             .child(self.tooltip_overlay.clone())
             .children(self.fps_layer(window, cx))
@@ -1195,6 +1237,15 @@ fn cycle_focus(forward: bool, window: &mut Window, cx: &mut App) {
             break;
         }
     }
+}
+
+/// The whole viewport, square: the modal frame of a window whose host draws no
+/// frame of its own.
+fn viewport_frame(window: &Window, _: &App) -> (Bounds<Pixels>, Corners<Pixels>) {
+    (
+        Bounds::new(gpui::Point::default(), window.viewport_size()),
+        Corners::default(),
+    )
 }
 
 /// The scrim behind a dialog or sheet.
