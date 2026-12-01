@@ -3,7 +3,9 @@ use crate::actions::{Cancel, Confirm, SelectDown, SelectUp};
 use crate::actions::{SelectLeft, SelectRight};
 use crate::menu::menu_item::MenuItemElement;
 use crate::scroll::ScrollableElement;
-use crate::{ActiveTheme, ElementExt, Icon, IconName, Sizable as _, h_flex, v_flex};
+use crate::{
+    ActiveTheme, ElementExt, Icon, IconName, Sizable as _, StyledExt as _, h_flex, v_flex,
+};
 use crate::{Side, Size, kbd::Kbd};
 use gpui::{
     Action, Anchor, AnyElement, App, AppContext, AvailableSpace, Bounds, Context, DismissEvent,
@@ -361,6 +363,9 @@ pub struct PopupMenu {
     /// done, so the user's scrolling is not overridden afterwards.
     scroll_to_checked_frames: u8,
     external_link_icon: bool,
+    /// Whether each label heads the items under it, rather than drawing as a
+    /// greyed out item.
+    section_headings: bool,
     scroll_handle: ScrollHandle,
     /// The side of its parent menu this submenu is on, as last drawn.
     side: Side,
@@ -389,6 +394,7 @@ impl PopupMenu {
             scroll_to_checked_frames: SCROLL_TO_CHECKED_FRAMES,
             scroll_handle: ScrollHandle::default(),
             external_link_icon: true,
+            section_headings: false,
             size: Size::default(),
             side: Side::Right,
             _subscriptions: vec![],
@@ -512,6 +518,16 @@ impl PopupMenu {
     /// Set the menu to show external link icon, default is true.
     pub fn external_link_icon(mut self, visible: bool) -> Self {
         self.external_link_icon = visible;
+        self
+    }
+
+    /// Draw each label as the heading of the group of items under it: small,
+    /// semibold and dimmed, lined up with the items' labels, with a separator
+    /// above it unless it opens the menu or one is there already.
+    ///
+    /// Off by default, which draws a label as a greyed out item.
+    pub fn section_headings(mut self, section_headings: bool) -> Self {
+        self.section_headings = section_headings;
         self
     }
 
@@ -1339,13 +1355,6 @@ impl PopupMenu {
         const INNER_PADDING: Rems = rems(0.5);
         let menu = &cx.theme().menu;
         let rem_size = window.rem_size();
-        // A separator runs out through the menu's padding to its edges unless
-        // the theme insets it to where the items stop.
-        let separator_margin = if menu.inset_separators {
-            px(0.)
-        } else {
-            -menu.padding.to_pixels(rem_size)
-        };
 
         let is_submenu = matches!(item, PopupMenuItem::Submenu { .. });
 
@@ -1397,15 +1406,29 @@ impl PopupMenu {
             );
 
         match item {
-            PopupMenuItem::Separator => this
-                .presentational()
-                .h_auto()
-                .p_0()
-                .my_0p5()
-                .mx(separator_margin)
-                .border_b(cx.theme().menu.separator_width)
-                .border_color(cx.theme().border)
-                .disabled(true),
+            PopupMenuItem::Separator => {
+                separator_line(this.presentational().h_auto().p_0(), cx).disabled(true)
+            }
+            PopupMenuItem::Label(label) if self.section_headings => this
+                .disabled(true)
+                .cursor_default()
+                .pt_1p5()
+                .pb_0p5()
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_x_1()
+                        // An empty icon slot, so the heading lines up with the
+                        // items' labels.
+                        .children(Self::render_icon(has_left_icon, false, None, window, cx))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_semibold()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(label.clone()),
+                        ),
+                ),
             PopupMenuItem::Label(label) => this.disabled(true).cursor_default().child(
                 h_flex()
                     .flex_row_dir(cx)
@@ -1630,6 +1653,22 @@ impl PopupMenu {
     }
 }
 
+/// `element` drawn as the line a separator draws across the menu, out through
+/// its padding to its edges unless the theme insets separators. A section
+/// heading draws the same line above it.
+fn separator_line<E: Styled>(element: E, cx: &App) -> E {
+    let menu = &cx.theme().menu;
+    let element = element
+        .my_0p5()
+        .border_b(menu.separator_width)
+        .border_color(cx.theme().border);
+    if menu.inset_separators {
+        element
+    } else {
+        element.mx(-menu.padding)
+    }
+}
+
 impl FluentBuilder for PopupMenu {}
 impl EventEmitter<DismissEvent> for PopupMenu {}
 impl Focusable for PopupMenu {
@@ -1748,15 +1787,25 @@ impl Render for PopupMenu {
                             .enumerate()
                             // Ignore last separator
                             .filter(|(ix, item)| !(*ix + 1 == items_count && item.is_separator()))
-                            .map(|(ix, item)| {
+                            .flat_map(|(ix, item)| {
+                                let opens_group = self.section_headings
+                                    && matches!(item, PopupMenuItem::Label(_))
+                                    && ix > 0
+                                    && !self.menu_items[ix - 1].is_separator();
                                 let is_separator = item.is_separator();
                                 if !is_separator {
                                     position += 1;
                                 }
-                                self.render_item(ix, item, options, window, cx)
+                                let item = self
+                                    .render_item(ix, item, options, window, cx)
                                     .when(!is_separator, |this| {
                                         this.position_in_set(position, set_size)
                                     })
+                                    .into_any_element();
+                                opens_group
+                                    .then(|| separator_line(div(), cx).into_any_element())
+                                    .into_iter()
+                                    .chain(Some(item))
                             }),
                     ),
             )
