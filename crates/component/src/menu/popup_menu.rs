@@ -1333,14 +1333,30 @@ impl PopupMenu {
         };
 
         let selected = self.selected_index == Some(ix);
+        // The distance a submenu keeps from the window edge, separate from
+        // the menu's own padding.
         const EDGE_PADDING: Pixels = px(4.);
         const INNER_PADDING: Rems = rems(0.5);
+        let menu = &cx.theme().menu;
+        let rem_size = window.rem_size();
+        // A separator runs out through the menu's padding to its edges unless
+        // the theme insets it to where the items stop.
+        let separator_margin = if menu.inset_separators {
+            px(0.)
+        } else {
+            -menu.padding.to_pixels(rem_size)
+        };
 
         let is_submenu = matches!(item, PopupMenuItem::Submenu { .. });
 
+        // The theme's heights are rems, so they follow the window's text size
+        // like the kit's own.
         let (item_height, radius) = match self.size {
-            Size::Small => (rems(1.25), options.radius.half()),
-            _ => (rems(1.625), options.radius),
+            Size::Small => (
+                menu.small_item_height.to_pixels(rem_size),
+                options.radius.half(),
+            ),
+            _ => (menu.item_height.to_pixels(rem_size), options.radius),
         };
 
         let this = MenuItemElement::new(ix)
@@ -1386,8 +1402,8 @@ impl PopupMenu {
                 .h_auto()
                 .p_0()
                 .my_0p5()
-                .mx_neg_1()
-                .border_b(px(2.))
+                .mx(separator_margin)
+                .border_b(cx.theme().menu.separator_width)
                 .border_color(cx.theme().border)
                 .disabled(true),
             PopupMenuItem::Label(label) => this.disabled(true).cursor_default().child(
@@ -1686,7 +1702,7 @@ impl Render for PopupMenu {
         let options = RenderOptions {
             has_left_icon,
             check_side: self.check_side,
-            radius: cx.theme().radius.min(px(8.)),
+            radius: cx.theme().menu.resolved_item_radius(cx),
         };
 
         v_flex()
@@ -1706,13 +1722,14 @@ impl Render for PopupMenu {
             .on_action(cx.listener(Self::dismiss))
             .on_mouse_down_out(cx.listener(Self::on_mouse_down_out))
             .popover_style(cx)
+            .rounded(cx.theme().menu.resolved_radius(cx))
             .text_color(cx.theme().popover_foreground)
             .relative()
             .occlude()
             .child(
                 v_flex()
                     .id("items")
-                    .p_1()
+                    .p(cx.theme().menu.padding)
                     .gap_y_0p5()
                     .min_w(rems(8.))
                     .when_some(self.min_width, |this, min_width| this.min_w(min_width))
@@ -1813,6 +1830,89 @@ mod tests {
 
         let unsized_icon = Icon::new(IconName::Search);
         assert!(item_icon(unsized_icon).same_layout(&Icon::new(IconName::Search).xsmall()));
+    }
+
+    /// Where a 20px tall item's content lands in a menu drawn at the window's
+    /// corner, under `settings`.
+    fn content_origin(
+        cx: &mut gpui::TestAppContext,
+        settings: impl FnOnce(&mut crate::menu::MenuSettings),
+    ) -> Point<Pixels> {
+        cx.update(crate::init);
+        cx.update(|cx| settings(&mut crate::Theme::global_mut(cx).menu));
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            PopupMenu::new(cx).item(PopupMenuItem::element(|_, _| {
+                div()
+                    .debug_selector(|| "menu-content".into())
+                    .w(px(100.))
+                    .h(px(20.))
+            }))
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.debug_bounds("menu-content").unwrap().origin
+    }
+
+    #[gpui::test]
+    fn a_menu_keeps_the_kit_sizes_by_default(cx: &mut gpui::TestAppContext) {
+        // 0.25rem of padding and 0.5rem inside the item, then centred in 1.625rem.
+        assert_eq!(content_origin(cx, |_| {}), gpui::point(px(12.), px(7.)));
+    }
+
+    #[gpui::test]
+    fn a_menu_takes_its_padding_and_item_height_from_the_theme(cx: &mut gpui::TestAppContext) {
+        let origin = content_origin(cx, |menu| {
+            menu.padding = px(10.).into();
+            menu.item_height = px(40.).into();
+        });
+        // 10px of padding and 8px inside the item, then centred in 40px.
+        assert_eq!(origin, gpui::point(px(18.), px(20.)));
+    }
+
+    #[gpui::test]
+    fn a_menu_draws_its_separators_as_thick_as_the_theme_says(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let below_separator = |cx: &mut gpui::TestAppContext| {
+            let (_, cx) = cx.add_window_view(|_, cx| {
+                let item = |selector: &'static str| {
+                    PopupMenuItem::element(move |_, _| {
+                        div()
+                            .debug_selector(move || selector.into())
+                            .w(px(100.))
+                            .h(px(20.))
+                    })
+                };
+                PopupMenu::new(cx)
+                    .item(item("above"))
+                    .separator()
+                    .item(item("below"))
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.debug_bounds("below").unwrap().top() - cx.debug_bounds("above").unwrap().top()
+        };
+        let thin = below_separator(cx);
+        cx.update(|cx| crate::Theme::global_mut(cx).menu.separator_width = px(4.));
+        assert_eq!(below_separator(cx) - thin, px(3.));
+    }
+
+    /// The size defaults are rems, so they follow the text size.
+    #[gpui::test]
+    fn a_menu_scales_with_the_rem_size(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            window.set_rem_size(px(32.));
+            PopupMenu::new(cx).item(PopupMenuItem::element(|_, _| {
+                div()
+                    .debug_selector(|| "menu-content".into())
+                    .w(px(100.))
+                    .h(px(20.))
+            }))
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        // 8px of padding and 16px inside the item, then centred in 52px.
+        assert_eq!(
+            cx.debug_bounds("menu-content").unwrap().origin,
+            gpui::point(px(24.), px(24.))
+        );
     }
 
     #[gpui::test]
