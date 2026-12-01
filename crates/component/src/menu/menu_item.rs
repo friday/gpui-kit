@@ -1,11 +1,12 @@
 use crate::{ActiveTheme, Disableable, StyledExt, h_flex};
 use gpui::{
-    AnyElement, App, Background, ClickEvent, ElementId, InteractiveElement, IntoElement,
+    AnyElement, AnyView, App, Background, ClickEvent, ElementId, InteractiveElement, IntoElement,
     MouseButton, ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
     StyleRefinement, Styled, Window, accesskit::Toggled, prelude::FluentBuilder as _,
 };
 use gpui_base::{A11yDisabledExt as _, LogicalStyledExt as _, TestSupportExt as _};
 use smallvec::SmallVec;
+use std::rc::Rc;
 
 #[derive(IntoElement)]
 pub(crate) struct MenuItemElement {
@@ -22,6 +23,7 @@ pub(crate) struct MenuItemElement {
     checked: Option<bool>,
     on_click: Option<Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
     on_hover: Option<Box<dyn Fn(&bool, &mut Window, &mut App) + 'static>>,
+    tooltip: Option<Rc<dyn Fn(&mut Window, &mut App) -> AnyView>>,
     children: SmallVec<[AnyElement; 2]>,
 }
 
@@ -41,6 +43,7 @@ impl MenuItemElement {
             checked: None,
             on_click: None,
             on_hover: None,
+            tooltip: None,
             children: SmallVec::new(),
         }
     }
@@ -106,6 +109,11 @@ impl MenuItemElement {
         self.on_hover = Some(Box::new(handler));
         self
     }
+
+    pub(crate) fn tooltip(mut self, build: Rc<dyn Fn(&mut Window, &mut App) -> AnyView>) -> Self {
+        self.tooltip = Some(build);
+        self
+    }
 }
 
 impl Disableable for MenuItemElement {
@@ -157,6 +165,9 @@ impl RenderOnce for MenuItemElement {
             .refine_style(&self.style)
             .when_some(self.on_hover, |this, on_hover| {
                 this.on_hover(move |hovered, window, cx| (on_hover)(hovered, window, cx))
+            })
+            .when_some(self.tooltip, |this, build| {
+                this.tooltip(move |window, cx| build(window, cx))
             })
             .when(!self.disabled, |this| {
                 let (highlight_bg, highlight_fg): (Background, _) = if self.danger {
