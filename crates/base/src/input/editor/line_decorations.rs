@@ -9,6 +9,7 @@ use super::{EditorMode, InputBaseState};
 pub struct LineDecoration {
     row: usize,
     background: Option<Hsla>,
+    background_in_gutter: bool,
     gutter_icon: Option<(SharedString, Hsla)>,
 }
 
@@ -18,6 +19,7 @@ impl LineDecoration {
         Self {
             row,
             background: None,
+            background_in_gutter: true,
             gutter_icon: None,
         }
     }
@@ -43,6 +45,20 @@ impl LineDecoration {
     pub fn with_background(mut self, color: Hsla) -> Self {
         self.background = Some(color);
         self
+    }
+
+    /// Whether the background band also runs under the gutter, default true.
+    ///
+    /// Turn it off where the owner paints the gutter itself, so the band
+    /// stops where the gutter does.
+    pub fn with_background_in_gutter(mut self, in_gutter: bool) -> Self {
+        self.background_in_gutter = in_gutter;
+        self
+    }
+
+    /// Whether the background band also runs under the gutter.
+    pub fn background_in_gutter(&self) -> bool {
+        self.background_in_gutter
     }
 
     /// Paint the SVG asset at `icon`, for example `icons/plus.svg`, in `color`

@@ -572,22 +572,37 @@ fn clamp_vertical_scroll_offset(
     ) as f32)
 }
 
-/// Where the spacer rows that have a background are painted: their top
-/// relative to the content origin, their height and their color. Rows from
+/// A band of color behind whole rows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct RowBackground {
+    /// The top of the band, relative to the content origin.
+    top: Pixels,
+    height: Pixels,
+    color: Hsla,
+    /// Whether the band also runs under the gutter.
+    in_gutter: bool,
+}
+
+/// Where the spacer rows that have a background are painted. Rows from
 /// `ghost_end` on are below the ghost lines and move down by their height.
 fn place_spacer_backgrounds(
     layout: &LastLayout,
-    rows: Vec<(Range<usize>, Hsla)>,
+    rows: Vec<(Range<usize>, Hsla, bool)>,
     ghost_end: Option<usize>,
-) -> Vec<(Pixels, Pixels, Hsla)> {
+) -> Vec<RowBackground> {
     let ghost_height = layout.ghost_lines.map_or(px(0.), |(_, height)| height);
     rows.into_iter()
-        .map(|(rows, color)| {
+        .map(|(rows, color, in_gutter)| {
             let mut top = layout.display_row_y(rows.start);
             if ghost_end.is_some_and(|end| rows.start >= end) {
                 top += ghost_height;
             }
-            (top, layout.line_height * rows.len(), color)
+            RowBackground {
+                top,
+                height: layout.line_height * rows.len(),
+                color,
+                in_gutter,
+            }
         })
         .collect()
 }
@@ -1128,8 +1143,8 @@ struct FoldIconLayout {
 /// Layout information for line decorations.
 #[derive(Default)]
 struct LineDecorationLayout {
-    /// List of (top, height, color) background bands, top relative to the content origin
-    backgrounds: Vec<(Pixels, Pixels, Hsla)>,
+    /// The background bands of the decorated rows.
+    backgrounds: Vec<RowBackground>,
     /// List of (bounds, SVG asset path, color) gutter icons
     icons: Vec<(Bounds<Pixels>, SharedString, Hsla)>,
 }
@@ -2529,7 +2544,12 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 continue;
             };
             if let Some(color) = decoration.background() {
-                layout.backgrounds.push((top, height, color));
+                layout.backgrounds.push(RowBackground {
+                    top,
+                    height,
+                    color,
+                    in_gutter: decoration.background_in_gutter(),
+                });
             }
             if let Some((icon, color)) = decoration.gutter_icon()
                 && last_layout.gutter_icon_width > px(0.)
@@ -3545,9 +3565,8 @@ pub(super) struct PrepaintState {
     folded_lines: FoldedLines,
     /// Line decoration layout data
     line_decoration_layout: LineDecorationLayout,
-    /// (top, height, color) of the spacer rows that have a background, top
-    /// relative to the content origin.
-    spacer_backgrounds: Vec<(Pixels, Pixels, Hsla)>,
+    /// The backgrounds of the spacer rows that have one.
+    spacer_backgrounds: Vec<RowBackground>,
     // Inline completion rendering data
     /// Shaped ghost lines to paint after cursor row (completion lines 2+)
     ghost_lines: Vec<ShapedLine>,
@@ -3918,7 +3937,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         };
         // The display rows of the spacers that have a background; placed once
         // the layout knows where its rows are.
-        let spacer_background_rows: Vec<(Range<usize>, Hsla)> =
+        let spacer_background_rows: Vec<(Range<usize>, Hsla, bool)> =
             match (visible_buffer_lines.first(), visible_buffer_lines.last()) {
                 (Some(&first), Some(&last)) => state
                     .display_map
@@ -4590,22 +4609,24 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             .backgrounds
             .iter()
             .chain(&prepaint.spacer_backgrounds)
-            .map(|&(top, height, color)| {
-                (
-                    origin.y + top,
-                    height,
-                    if disabled { color.opacity(0.5) } else { color },
-                )
+            .map(|&background| RowBackground {
+                top: origin.y + background.top,
+                color: if disabled {
+                    background.color.opacity(0.5)
+                } else {
+                    background.color
+                },
+                ..background
             })
             .collect::<Vec<_>>();
 
-        for &(y, height, color) in &line_backgrounds {
+        for background in &line_backgrounds {
             window.paint_quad(fill(
                 Bounds::new(
-                    point(input_bounds.origin.x, y),
-                    size(bounds.size.width, height),
+                    point(input_bounds.origin.x, background.top),
+                    size(bounds.size.width, background.height),
                 ),
-                color,
+                background.color,
             ));
         }
 
@@ -4832,13 +4853,13 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
                 .editor_gutter_background
                 .unwrap_or(editor_background);
             window.paint_quad(fill(gutter_bounds, gutter_bg));
-            for &(y, height, color) in &line_backgrounds {
+            for background in line_backgrounds.iter().filter(|b| b.in_gutter) {
                 window.paint_quad(fill(
                     Bounds::new(
-                        point(gutter_bounds.origin.x, y),
-                        size(gutter_bounds.size.width, height),
+                        point(gutter_bounds.origin.x, background.top),
+                        size(gutter_bounds.size.width, background.height),
                     ),
-                    color,
+                    background.color,
                 ));
             }
             let folding = self.state.read(cx).mode.is_folding();
@@ -5605,7 +5626,7 @@ mod tests {
             );
 
             let state = editor.read(cx);
-            for (&(top, height, _), &row) in decorations
+            for (&RowBackground { top, height, .. }, &row) in decorations
                 .backgrounds
                 .iter()
                 .zip(&layout.visible_buffer_lines)
@@ -5617,7 +5638,10 @@ mod tests {
                 );
                 assert_eq!(row_bounds.size, size(input_bounds.size.width, height));
             }
-            assert!(decorations.backgrounds[0].1 > layout.line_height, "wrapped");
+            assert!(
+                decorations.backgrounds[0].height > layout.line_height,
+                "wrapped"
+            );
         });
     }
 
@@ -5647,6 +5671,57 @@ mod tests {
                 );
             }
         });
+    }
+
+    /// A band runs under the gutter unless told not to, and then leaves the
+    /// gutter as the editor paints it.
+    #[gpui::test]
+    fn a_line_background_kept_out_of_the_gutter_leaves_it_alone(cx: &mut TestAppContext) {
+        struct Banded(bool);
+        impl crate::input::LineDecorationProvider for Banded {
+            fn line_decorations(
+                &self,
+                rows: Range<usize>,
+                _: &App,
+            ) -> Vec<crate::input::LineDecoration> {
+                rows.map(|row| {
+                    crate::input::LineDecoration::new(row)
+                        .with_background(gpui::red())
+                        .with_background_in_gutter(self.0)
+                })
+                .collect()
+            }
+        }
+
+        for in_gutter in [true, false] {
+            let (editor, window) = decoration_editor(cx, "one\ntwo\nthree", false);
+            let mut cx = VisualTestContext::from_window(window.into(), cx);
+            cx.update(|window, cx| {
+                editor.update(cx, |state, cx| {
+                    state.create_line_decorations_collection(Rc::new(Banded(in_gutter)), cx);
+                });
+                window.draw(cx).clear(cx);
+
+                let state = editor.read(cx);
+                let layout = state.last_layout.as_ref().unwrap();
+                let row = state.row_bounds(1).unwrap();
+                let scale = window.scale_factor();
+                let on_top_at = |x: Pixels| {
+                    let at = point(x, row.center().y).scale(scale);
+                    window
+                        .painted_quads()
+                        .into_iter()
+                        .rev()
+                        .find(|quad| quad.bounds.contains(&at))
+                        .map(|quad| quad.background)
+                };
+                let red = Some(gpui::Background::from(gpui::red()));
+                let gutter = state.input_bounds.left() + layout.gutter_origin_x + px(1.);
+                let text = state.input_bounds.left() + layout.text_origin_x + px(1.);
+                assert_eq!(on_top_at(gutter) == red, in_gutter, "the gutter");
+                assert_eq!(on_top_at(text), red, "the text area");
+            });
+        }
     }
 
     #[gpui::test]
@@ -5834,7 +5909,9 @@ mod tests {
                 &layout,
                 cx,
             );
-            for (&(top, height, _), row) in decorations.backgrounds.iter().zip(0..4) {
+            for (&RowBackground { top, height, .. }, row) in
+                decorations.backgrounds.iter().zip(0..4)
+            {
                 let row_bounds = editor.read(cx).row_bounds(row).unwrap();
                 assert_eq!(row_bounds.origin.y, bounds.origin.y + top);
                 assert_eq!(row_bounds.size.height, height);
@@ -8143,7 +8220,16 @@ mod tests {
                     .collect();
                 let placed = place_spacer_backgrounds(layout, rows, None);
                 let top = state.row_bounds(1).unwrap().bottom() - state.last_bounds.unwrap().top();
-                assert_eq!(placed, [(top, layout.line_height * 2, color)], "{scroll:?}");
+                assert_eq!(
+                    placed,
+                    [RowBackground {
+                        top,
+                        height: layout.line_height * 2,
+                        color,
+                        in_gutter: true,
+                    }],
+                    "{scroll:?}"
+                );
             }
         });
     }
@@ -8284,7 +8370,7 @@ mod tests {
 
                 // A spacer's background covers its rows and nothing else.
                 let backgrounds: Vec<_> = state.display_map.spacer_backgrounds(0..26).collect();
-                assert_eq!(backgrounds, vec![(1..3, gpui::blue())]);
+                assert_eq!(backgrounds, vec![(1..3, gpui::blue(), true)]);
                 assert_eq!(start(1), 3);
             });
         }

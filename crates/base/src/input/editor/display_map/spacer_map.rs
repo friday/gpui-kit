@@ -23,6 +23,7 @@ pub(super) struct SpacerRows {
     pub(super) above: bool,
     pub(super) rows: usize,
     pub(super) background: Option<Hsla>,
+    pub(super) background_in_gutter: bool,
     /// How many spacer rows the runs before this one hold.
     rows_before: usize,
 }
@@ -81,6 +82,7 @@ impl SpacerMap {
                     above: spacer.is_above(),
                     rows: spacer.rows(),
                     background: spacer.background(),
+                    background_in_gutter: spacer.background_in_gutter(),
                     rows_before: 0,
                 })
             })
