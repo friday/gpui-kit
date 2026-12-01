@@ -1992,6 +1992,19 @@ impl X11Client {
             .map(|x_window| std::future::ready(Some(WindowIdentifier::from_xid(x_window))))
             .unwrap_or(std::future::ready(None))
     }
+
+    pub(crate) fn window_identifier_of(
+        &self,
+        window: AnyWindowHandle,
+    ) -> impl Future<Output = Option<WindowIdentifier>> + Send + 'static {
+        let state = self.0.borrow();
+        let x_window = state
+            .windows
+            .iter()
+            .find(|(_, window_ref)| window_ref.handle() == window)
+            .map(|(&x_window, _)| x_window as u64);
+        std::future::ready(x_window.map(WindowIdentifier::from_xid))
+    }
 }
 
 impl X11ClientState {

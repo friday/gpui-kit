@@ -1531,17 +1531,33 @@ impl WaylandConnection {
     pub(crate) fn window_identifier(
         &self,
     ) -> impl Future<Output = Option<WindowIdentifier>> + Send + 'static {
-        async fn inner(surface: Option<wl_surface::WlSurface>) -> Option<WindowIdentifier> {
-            if let Some(surface) = surface {
-                ashpd::WindowIdentifier::from_wayland(&surface).await
-            } else {
-                None
-            }
-        }
-
         let client_state = self.0.borrow();
         let active_window = client_state.keyboard_focused_window.as_ref();
-        inner(active_window.map(|aw| aw.surface()))
+        surface_identifier(active_window.map(|aw| aw.surface()))
+    }
+
+    pub(crate) fn window_identifier_of(
+        &self,
+        window: AnyWindowHandle,
+    ) -> impl Future<Output = Option<WindowIdentifier>> + Send + 'static {
+        let client_state = self.0.borrow();
+        let surface = client_state
+            .windows
+            .values()
+            .find(|state| state.handle() == window)
+            .map(WaylandWindowStatePtr::surface);
+        surface_identifier(surface)
+    }
+}
+
+/// Names `surface` to a desktop portal. The proxy stays safe to use however soon its window
+/// closes: the client library refuses a request that names a destroyed surface, so a late build
+/// names no window rather than reading freed memory.
+async fn surface_identifier(surface: Option<wl_surface::WlSurface>) -> Option<WindowIdentifier> {
+    if let Some(surface) = surface {
+        ashpd::WindowIdentifier::from_wayland(&surface).await
+    } else {
+        None
     }
 }
 
