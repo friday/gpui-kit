@@ -201,6 +201,18 @@ impl DisplayConnection {
         )
     }
 
+    #[cfg(any(feature = "wayland", feature = "x11"))]
+    pub(crate) fn window_identifier_of(
+        &self,
+        window: AnyWindowHandle,
+    ) -> futures::future::BoxFuture<'static, Option<ashpd::WindowIdentifier>> {
+        dispatch!(
+            self,
+            connection => Box::pin(connection.window_identifier_of(window)),
+            headless => Box::pin(std::future::ready(None))
+        )
+    }
+
     #[cfg(feature = "screen-capture")]
     pub(crate) fn is_screen_capture_supported(&self) -> bool {
         dispatch!(self, connection => connection.is_screen_capture_supported(), headless => false)
