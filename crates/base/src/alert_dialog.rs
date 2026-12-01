@@ -219,6 +219,10 @@ impl AlertDialog {
         self.0 = self.0.backdrop(element);
         self
     }
+    pub fn backdrop_inert(mut self, value: bool) -> Self {
+        self.0 = self.0.backdrop_inert(value);
+        self
+    }
     pub fn popup(mut self, element: impl IntoElement) -> Self {
         self.0 = self.0.popup(element);
         self

@@ -15,9 +15,9 @@
 use std::{path::PathBuf, rc::Rc, time::Duration};
 
 use gpui::{
-    Anchor, AnyElement, AnyView, App, AppContext as _, ClickEvent, ClipboardItem, Context,
+    Anchor, AnyElement, AnyView, App, AppContext as _, ClickEvent, ClipboardItem, Context, Corners,
     ElementId, Entity, FocusHandle, Global, Hsla, InteractiveElement as _, IntoElement, KeyBinding,
-    MouseButton, MouseDownEvent, ParentElement as _, Render, SharedString,
+    MouseButton, MouseDownEvent, ParentElement as _, Pixels, Render, SharedString,
     StatefulInteractiveElement as _, StyleRefinement, Styled as _, WeakFocusHandle, Window,
     actions, deferred, div, hsla, prelude::FluentBuilder as _, px,
 };
@@ -608,6 +608,7 @@ impl ShellRoot {
     /// and closing through the root rather than through a per-dialog handle.
     fn dialog_layer(
         &self,
+        corners: Corners<Pixels>,
         colors: &ColorTokens,
         radius: &RadiusTokens,
         spacing: &SpacingTokens,
@@ -640,7 +641,13 @@ impl ShellRoot {
                         });
                     })
                     .when(topmost, |this| {
-                        this.backdrop(div().absolute().inset_0().bg(backdrop_color()))
+                        this.backdrop(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .corner_radii(corners)
+                                .bg(backdrop_color()),
+                        )
                     })
                     .popup(
                         div()
@@ -667,6 +674,7 @@ impl ShellRoot {
 
     fn sheet_layer(
         &self,
+        corners: Corners<Pixels>,
         colors: &ColorTokens,
         spacing: &SpacingTokens,
         cx: &mut Context<Self>,
@@ -684,7 +692,13 @@ impl ShellRoot {
                         root.close_sheet(window, cx);
                     });
                 })
-                .overlay(div().absolute().inset_0().bg(backdrop_color()))
+                .overlay(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .corner_radii(corners)
+                        .bg(backdrop_color()),
+                )
                 .surface(
                     v_flex()
                         .occlude()
@@ -824,6 +838,9 @@ impl Render for ShellRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = Theme::global(cx).tokens;
         let (colors, radius, spacing) = (tokens.colors, tokens.radius, tokens.spacing);
+        // The dialog and sheet hosts place themselves in the window's frame.
+        // Their scrims round with it from here, since the shell draws them.
+        let corners = gpui_base::window_frame(window, cx).corners();
 
         div()
             .id("shell-root")
@@ -867,8 +884,8 @@ impl Render for ShellRoot {
                     .clone()
                     .cached(StyleRefinement::default().size_full()),
             )
-            .children(self.sheet_layer(&colors, &spacing, cx))
-            .children(self.dialog_layer(&colors, &radius, &spacing, cx))
+            .children(self.sheet_layer(corners, &colors, &spacing, cx))
+            .children(self.dialog_layer(corners, &colors, &radius, &spacing, cx))
             .child(self.toast_layer(&colors, &radius, &spacing, cx))
             .child(self.tooltip_overlay.clone())
             .children(self.fps_layer(window, cx))

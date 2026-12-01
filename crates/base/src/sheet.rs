@@ -8,6 +8,7 @@ use gpui::{
 };
 
 use crate::backdrop_press::{Dismiss, clear_press, hold_backdrop_press, use_backdrop_press};
+use crate::window_frame::window_frame;
 use crate::{FocusTrapElement as _, StyledExt as _, actions::Cancel};
 
 const CONTEXT: &str = "Sheet";
@@ -115,7 +116,8 @@ impl Styled for Sheet {
 
 impl RenderOnce for Sheet {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let viewport = window.viewport_size();
+        let frame = window_frame(window, cx);
+        let frame_bounds = frame.bounds();
         let overlay_press = use_backdrop_press("sheet-overlay-press", window, cx);
         let escape_press = overlay_press.clone();
         let request_close = self.request_close;
@@ -128,10 +130,10 @@ impl RenderOnce for Sheet {
                 .id("sheet-host")
                 .test_support()
                 .absolute()
-                .top_0()
-                .left_0()
-                .w(viewport.width)
-                .h(viewport.height)
+                .top(frame_bounds.top())
+                .left(frame_bounds.left())
+                .w(frame_bounds.size.width)
+                .h(frame_bounds.size.height)
                 .key_context(CONTEXT)
                 .track_focus(&self.focus)
                 .focus_trap("sheet", &self.focus)

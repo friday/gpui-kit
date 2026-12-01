@@ -142,6 +142,24 @@ pub(crate) fn window_content_insets(window: &Window) -> Edges<Pixels> {
     }
 }
 
+/// The visible frame's content area, in window coordinates: the viewport less
+/// [`window_content_insets`], and less the window's safe insets where those are
+/// larger. A modal scrim covers this rect, since dimming the shadow padding
+/// outside it reads as a second shadow around the frame.
+pub fn window_content_bounds(window: &Window) -> Bounds<Pixels> {
+    let frame = window_content_insets(window);
+    let safe = window_safe_insets(window);
+    let insets = Edges {
+        top: frame.top.max(safe.top),
+        right: frame.right.max(safe.right),
+        bottom: frame.bottom.max(safe.bottom),
+        left: frame.left.max(safe.left),
+    };
+    let size =
+        window.viewport_size() - gpui::size(insets.left + insets.right, insets.top + insets.bottom);
+    Bounds::new(point(insets.left, insets.top), size)
+}
+
 /// Per-side inset from the window bounds to the part of the window that is
 /// fully visible: not under the system bars, a display cutout or the on-screen
 /// keyboard ([`Window::fully_visible_bounds`]). Zero on desktop.

@@ -95,6 +95,7 @@ mod tree;
 mod undo_history;
 mod value_mapping;
 mod virtual_list;
+mod window_frame;
 
 pub use accordion::{Accordion, AccordionHeader, AccordionItem, AccordionPanel, AccordionTrigger};
 pub use alert_dialog::{
@@ -243,6 +244,7 @@ pub use value_mapping::ValueMapping;
 #[doc(hidden)]
 pub use virtual_list::virtual_list;
 pub use virtual_list::{VirtualList, VirtualListScrollHandle, h_virtual_list, v_virtual_list};
+pub use window_frame::{WindowFrame, window_frame};
 
 use gpui::App;
 
