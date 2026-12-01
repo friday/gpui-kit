@@ -8024,6 +8024,58 @@ mod tests {
         assert!(released_rows > wide_rows, "{released_rows} rows");
     }
 
+    /// Two editors on one handle scroll together, whichever one moves it.
+    #[gpui::test]
+    fn editors_on_one_scroll_handle_scroll_together(cx: &mut TestAppContext) {
+        struct Frame([Entity<crate::input::EditorState>; 2]);
+        impl Render for Frame {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().flex().children(
+                    self.0
+                        .iter()
+                        .map(|editor| div().w(px(200.)).h(px(100.)).child(editor.clone())),
+                )
+            }
+        }
+
+        cx.update(crate::init);
+        let mut editors = None;
+        let window = cx.open_window(size(px(800.), px(400.)), |window, cx| {
+            cx.set_global(Theme::default());
+            let scroll = ScrollHandle::new();
+            let text = "line\n".repeat(100);
+            let pair = [(); 2].map(|_| {
+                cx.new(|cx| {
+                    crate::input::EditorState::new(window, cx)
+                        .track_scroll(&scroll)
+                        .default_value(text.clone())
+                })
+            });
+            editors = Some(pair.clone());
+            Frame(pair)
+        });
+        let [left, right] = editors.unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+
+        left.update(&mut cx, |editor, cx| {
+            editor.set_scroll_offset(point(px(0.), px(-300.)), cx)
+        });
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let [left_rows, right_rows] =
+            [&left, &right].map(|editor| editor.read_with(&cx, |e, _| e.visible_row_range()));
+        assert!(
+            left_rows.as_ref().is_some_and(|rows| rows.start > 0),
+            "{left_rows:?}"
+        );
+        assert_eq!(left_rows, right_rows);
+    }
+
     #[gpui::test]
     fn a_soft_wrapped_row_fills_the_width_and_never_scrolls_sideways(cx: &mut TestAppContext) {
         struct Frame(Entity<InputBaseState<TextareaMode>>);
@@ -14370,6 +14422,17 @@ impl<M: crate::input::MultiLineMode> InputBaseState<M> {
     /// own, like an overview map shared by editors that track one handle.
     pub fn scrollbar_visible(mut self, visible: bool) -> Self {
         self.scrollbar_visible = visible;
+        self
+    }
+
+    /// Scroll on `scroll_handle`, which other inputs may track as well.
+    ///
+    /// Inputs on one handle move together: a wheel, a caret or a scrollbar
+    /// over either moves them all. They need the same content height, which
+    /// spacers can give them, or the shortest one clamps the offset for the
+    /// rest.
+    pub fn track_scroll(mut self, scroll_handle: &ScrollHandle) -> Self {
+        self.scroll_handle = scroll_handle.clone();
         self
     }
 
