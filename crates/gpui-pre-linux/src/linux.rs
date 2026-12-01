@@ -29,12 +29,13 @@ pub(crate) use wayland::*;
 pub(crate) use x11::*;
 
 use std::cell::RefCell;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use gpui::WindowingModes;
 
 thread_local! {
     static NEXT_ACTIVATION_TOKEN: RefCell<Option<String>> = const { RefCell::new(None) };
+    static PLATFORM: RefCell<Weak<LinuxPlatform>> = const { RefCell::new(Weak::new()) };
 }
 
 /// Makes the next window activation hand `token` to the compositor, in place of a token the app
@@ -70,5 +71,26 @@ pub fn current_platform(headless: bool) -> Rc<dyn gpui::Platform> {
 /// It starts windowed in the process's own environment, or headless if that names no allowed
 /// display server. Set another initial mode with [`gpui::Application::with_windowing`].
 pub fn linux_platform(allowed_modes: WindowingModes) -> Rc<dyn gpui::Platform> {
-    Rc::new(LinuxPlatform::new(allowed_modes))
+    let platform = Rc::new(LinuxPlatform::new(allowed_modes));
+    PLATFORM.set(Rc::downgrade(&platform));
+    platform
+}
+
+/// Names `window` to a desktop portal as the parent of a dialog the portal shows, such as a file
+/// chooser, so the dialog attaches to the window it was opened from. Call it while the window is
+/// open: the future holds what it needs, so the window may close before it resolves. It resolves
+/// to nothing for a window that is not open, or while headless.
+///
+/// On Wayland it holds GPUI's own proxy for the window's surface, which stays safe to use after
+/// the window closes, where a raw window handle's pointer would name freed memory.
+// TODO: a side channel, since `PlatformWindow` is in gpui, which this fork does not carry. Goes
+// when gpui's `Window` offers its portal identifier.
+#[cfg(any(feature = "wayland", feature = "x11"))]
+pub fn window_identifier(
+    window: gpui::AnyWindowHandle,
+) -> futures::future::BoxFuture<'static, Option<ashpd::WindowIdentifier>> {
+    match PLATFORM.with_borrow(Weak::upgrade) {
+        Some(platform) => platform.window_identifier_of(window),
+        None => Box::pin(std::future::ready(None)),
+    }
 }

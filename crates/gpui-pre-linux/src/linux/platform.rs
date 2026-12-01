@@ -348,6 +348,16 @@ impl LinuxPlatform {
         }
     }
 
+    /// Names `window` to a desktop portal, or nothing once it has closed. See
+    /// [`crate::linux::window_identifier`].
+    #[cfg(any(feature = "wayland", feature = "x11"))]
+    pub(crate) fn window_identifier_of(
+        &self,
+        window: AnyWindowHandle,
+    ) -> futures::future::BoxFuture<'static, Option<ashpd::WindowIdentifier>> {
+        self.connection.borrow().window_identifier_of(window)
+    }
+
     /// Connects in the initial mode, before the app finishes launching.
     ///
     /// # Panics
