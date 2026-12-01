@@ -145,9 +145,20 @@ actions!(
 #[derive(Clone)]
 pub enum InputEvent {
     Change,
-    PressEnter { secondary: bool, shift: bool },
+    PressEnter {
+        secondary: bool,
+        shift: bool,
+    },
     Focus,
     Blur,
+    /// The layout wrapped the text again: its width, font, tab size or
+    /// wrapping indent changed, or a new text was wrapped for the first time.
+    /// Edits are announced by [`InputEvent::Change`] instead.
+    ///
+    /// Emitted while the frame that shows the new wrapping is laid out, so a
+    /// change made in answer, such as refreshing the spacers of another editor
+    /// padded against this one, shows in the next frame.
+    Rewrap,
 }
 
 /// An immutable batch of text edits emitted for one input change.
@@ -8022,6 +8033,63 @@ mod tests {
         let (_, released_wrap, released_rows) = draw_at(&mut cx, 300.);
         assert!(released_wrap < wide_wrap, "{released_wrap:?}");
         assert!(released_rows > wide_rows, "{released_rows} rows");
+    }
+
+    /// A layout that wraps the text again announces it, and an edit does not.
+    #[gpui::test]
+    fn a_new_wrap_width_announces_a_rewrap_and_an_edit_does_not(cx: &mut TestAppContext) {
+        use std::{cell::Cell, rc::Rc};
+
+        struct Frame(Entity<crate::input::EditorState>, Rc<Cell<f32>>);
+        impl Render for Frame {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(self.1.get())).h(px(300.)).child(self.0.clone())
+            }
+        }
+
+        cx.update(crate::init);
+        let width = Rc::new(Cell::new(400.));
+        let mut input = None;
+        let frame_width = width.clone();
+        let window = cx.open_window(size(px(800.), px(400.)), |window, cx| {
+            cx.set_global(Theme::default());
+            let state = cx.new(|cx| {
+                crate::input::EditorState::new(window, cx).default_value("word ".repeat(100))
+            });
+            input = Some(state.clone());
+            Frame(state, frame_width)
+        });
+        let input = input.unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+
+        let rewraps = Rc::new(Cell::new(0));
+        let seen = rewraps.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&input, move |_, event: &InputEvent, _| {
+                if matches!(event, InputEvent::Rewrap) {
+                    seen.set(seen.get() + 1);
+                }
+            })
+            .detach();
+        });
+        let draw = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+        };
+
+        width.set(300.);
+        draw(&mut cx);
+        assert_eq!(rewraps.get(), 1, "a narrower editor wraps its text again");
+
+        input.update_in(&mut cx, |state, window, cx| {
+            state.replace_text_in_range(Some(0..0), "more ", window, cx)
+        });
+        draw(&mut cx);
+        assert_eq!(rewraps.get(), 1, "an edit is a change, not a rewrap");
     }
 
     /// Two editors on one handle scroll together, whichever one moves it.
