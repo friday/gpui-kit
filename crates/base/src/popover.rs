@@ -241,6 +241,7 @@ pub struct Popover {
     anchor: Anchor,
     offset: gpui::Pixels,
     boundary: Option<gpui::Bounds<gpui::Pixels>>,
+    arrow: Option<crate::PopupArrow>,
     on_position: Option<Box<dyn Fn(ResolvedPosition, gpui::Bounds<gpui::Pixels>)>>,
     default_open: bool,
     open: Option<bool>,
@@ -260,6 +261,7 @@ impl Popover {
             anchor: Anchor::TopLeft,
             offset: gpui::px(0.),
             boundary: None,
+            arrow: None,
             on_position: None,
             default_open: false,
             open: None,
@@ -287,6 +289,12 @@ impl Popover {
     /// the whole window. See [`crate::Positioner::boundary`].
     pub fn boundary(mut self, boundary: gpui::Bounds<gpui::Pixels>) -> Self {
         self.boundary = Some(boundary);
+        self
+    }
+
+    /// Draw an arrow from the surface back to the trigger.
+    pub fn arrow(mut self, arrow: crate::PopupArrow) -> Self {
+        self.arrow = Some(arrow);
         self
     }
 
@@ -397,6 +405,7 @@ impl RenderOnce for Popover {
             .anchor(self.anchor)
             .offset(self.offset)
             .when_some(self.boundary, |this, boundary| this.boundary(boundary))
+            .when_some(self.arrow, |this, arrow| this.arrow(arrow))
             .when_some(self.on_position, |this, callback| {
                 this.on_position(callback)
             })
