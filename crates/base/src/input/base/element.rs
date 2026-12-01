@@ -4758,11 +4758,17 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             })
             .collect::<Vec<_>>();
 
+        // A band runs over the side padding to the editor's edges, as a
+        // whole-line decoration does in Monaco. The gutter, padding included,
+        // is painted over its own side afterwards.
         for background in &line_backgrounds {
             window.paint_quad(fill(
-                Bounds::new(
-                    point(input_bounds.origin.x, background.top),
-                    size(bounds.size.width, background.height),
+                Bounds::from_corners(
+                    point(input_bounds.left() - editor_paddings.left, background.top),
+                    point(
+                        input_bounds.right() + editor_paddings.right,
+                        background.top + background.height,
+                    ),
                 ),
                 background.color,
             ));
@@ -5866,6 +5872,44 @@ mod tests {
                     "row {row}: no red background over {band:?} in {painted:?}"
                 );
             }
+        });
+    }
+
+    /// A band reaches the editor's edges over its side padding.
+    #[gpui::test]
+    fn a_line_background_runs_over_the_side_padding(cx: &mut TestAppContext) {
+        let (editor, window) = decoration_editor(cx, "one\ntwo", false);
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| {
+            let paddings = Edges {
+                top: px(4.),
+                right: px(30.),
+                bottom: px(4.),
+                left: px(6.),
+            };
+            editor.update(cx, |state, cx| {
+                state.set_line_number(false, window, cx);
+                state.set_editor_paddings(paddings);
+                state.create_line_decorations_collection(Bands::new(false), cx);
+            });
+            window.draw(cx).clear(cx);
+
+            let red = gpui::Background::from(gpui::red());
+            let input = editor.read(cx).input_bounds;
+            let scale = window.scale_factor();
+            let band = window
+                .painted_quads()
+                .into_iter()
+                .find(|quad| quad.background == red)
+                .expect("a band is painted")
+                .bounds;
+            assert_eq!(
+                (band.left(), band.right()),
+                (
+                    (input.left() - paddings.left).scale(scale),
+                    (input.right() + paddings.right).scale(scale)
+                )
+            );
         });
     }
 
