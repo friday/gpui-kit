@@ -745,10 +745,17 @@ impl RenderOnce for Input {
                 } else {
                     self.size.input_px()
                 };
-                let (left, right) = if presentation.gutter_side().is_left() {
-                    (gutter_padding, self.size.input_px())
+                // The scrollbar's thumb runs down the padding away from the
+                // gutter. Without one that side matches the gutter's.
+                let far_padding = if presentation.shows_scrollbar() {
+                    self.size.input_px()
                 } else {
-                    (self.size.input_px(), gutter_padding)
+                    gutter_padding
+                };
+                let (left, right) = if presentation.gutter_side().is_left() {
+                    (gutter_padding, far_padding)
+                } else {
+                    (far_padding, gutter_padding)
                 };
                 Edges {
                     top: self.size.input_py(),
@@ -1473,6 +1480,44 @@ mod tests {
         });
         assert_eq!(state.read_with(cx, |state, _| state.value()), "initial");
         assert_eq!(*captured.borrow(), Some((None, true)));
+    }
+
+    #[gpui::test]
+    fn an_editor_without_a_scrollbar_pads_its_far_side_like_its_gutter_side(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{AppContext as _, Render};
+
+        struct Probe(Entity<crate::input::EditorState>);
+
+        impl Render for Probe {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div()
+                    .w(px(400.))
+                    .h(px(200.))
+                    .child(crate::input::Editor::new(&self.0))
+            }
+        }
+
+        cx.update(crate::init);
+        let insets = |cx: &mut gpui::TestAppContext, scrollbar: bool| {
+            let (probe, cx) = cx.add_window_view(|window, cx| {
+                Probe(cx.new(|cx| {
+                    crate::input::EditorState::new(window, cx).scrollbar_visible(scrollbar)
+                }))
+            });
+            cx.run_until_parked();
+            let bounds = probe.read_with(cx, |probe, cx| probe.0.read(cx).input_bounds());
+            (bounds.left(), px(400.) - bounds.right())
+        };
+
+        let (left, right) = insets(cx, false);
+        assert_eq!(right, left);
+        let (left, right) = insets(cx, true);
+        assert!(
+            right > left,
+            "the thumb needs a lane, {right:?} by {left:?}"
+        );
     }
 
     #[gpui::test]

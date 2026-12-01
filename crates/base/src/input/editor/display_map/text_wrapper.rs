@@ -10,7 +10,7 @@ use monospace::{MonospaceWidths, is_printable_ascii};
 use std::borrow::Cow;
 use std::ops::Range;
 use std::rc::Rc;
-use wrap_width::{MeasuredWrap, WidthRange};
+use wrap_width::{FIT_SLACK, MeasuredWrap, WidthRange};
 
 use gpui::{
     App, Bounds, ContentMask, Font, FontStyle, FontWeight, LineFragment, Pixels, Point, ShapedLine,
@@ -56,7 +56,8 @@ pub enum WrappingIndent {
     Same,
 }
 
-/// Unmodified upstream character-first algorithm is the independent differential-test oracle.
+/// Character-first wrapping oracle for the differential tests: each candidate row is
+/// shaped on its own, with the same fit slack and hanging spaces as [`measured_wrap`].
 #[cfg(test)]
 fn measured_wrap_boundaries(
     text: &str,
@@ -95,7 +96,7 @@ fn measured_wrap_boundaries(
         let remaining = ends.len() - first;
         let mut low = 0;
         let mut high = 1;
-        while measure(&text[start..ends[first + high - 1]]) <= available {
+        while measure(&text[start..ends[first + high - 1]]) <= available + FIT_SLACK {
             low = high;
             if high == remaining {
                 break;
@@ -104,7 +105,7 @@ fn measured_wrap_boundaries(
         }
         while low + 1 < high {
             let mid = (low + high) / 2;
-            if measure(&text[start..ends[first + mid - 1]]) <= available {
+            if measure(&text[start..ends[first + mid - 1]]) <= available + FIT_SLACK {
                 low = mid;
             } else {
                 high = mid;
@@ -112,10 +113,11 @@ fn measured_wrap_boundaries(
         }
         // An indivisible grapheme wider than the viewport still consumes a row.
         let fitting_end = ends[first + low.max(1) - 1];
-        if fitting_end == text.len() {
+        let hang_end = hang_past(text, start, fitting_end);
+        if hang_end == text.len() {
             break;
         }
-        let candidate = opportunities.partition_point(|&ix| ix <= fitting_end);
+        let candidate = opportunities.partition_point(|&ix| ix <= hang_end);
         let end = candidate
             .checked_sub(1)
             .map(|ix| opportunities[ix])
@@ -148,7 +150,7 @@ fn monospace_wrap(
         return MeasuredWrap::unbroken(WidthRange::all());
     }
     if let Some(line_width) = widths.width(text.len())
-        && line_width <= width
+        && line_width <= width + FIT_SLACK
     {
         let mut valid_widths = WidthRange::all();
         valid_widths.fits(line_width, width, px(0.));
@@ -170,7 +172,7 @@ fn fast_wrap(
     widths: &LineWidths<'_>,
 ) -> MeasuredWrap {
     let line_width = widths.width(0..text.len());
-    if line_width <= width {
+    if line_width <= width + FIT_SLACK {
         let mut valid_widths = WidthRange::all();
         valid_widths.fits(line_width, width, px(0.));
         return MeasuredWrap::unbroken(valid_widths);
@@ -258,7 +260,24 @@ fn measured_wrap_ranges(
             opportunities.partition_point(|&ix| ix <= start || (start == 0 && ix <= indent));
         let words = &opportunities[first_word..];
         let end = if let Some(word_count) =
-            fitting_count(words.len(), |ix| fits(words[ix], Some(word_probe_end)))
+            fitting_count(words.len(), |ix| fits(words[ix], Some(word_probe_end))).map(|count| {
+                // The next word still ends the row when it fits without the
+                // spaces after it, which hang past the edge, and so does every
+                // break after it that only more spaces stand before.
+                let Some(&next) = words.get(count) else {
+                    return count;
+                };
+                let trimmed = hanging_end(text, start, next);
+                if trimmed == next || fits(trimmed, Some(word_probe_end)) != Some(true) {
+                    return count;
+                }
+                count
+                    + 1
+                    + words[count + 1..]
+                        .iter()
+                        .take_while(|&&word| hanging_end(text, start, word) == trimmed)
+                        .count()
+            })
             && word_count > 0
         {
             words[word_count - 1]
@@ -271,7 +290,8 @@ fn measured_wrap_ranges(
             if fitting_end == text.len() {
                 break;
             }
-            let word_count = words.partition_point(|&ix| ix <= fitting_end);
+            let hang_end = hang_past(text, start, fitting_end);
+            let word_count = words.partition_point(|&ix| ix <= hang_end);
             word_count
                 .checked_sub(1)
                 .map(|ix| words[ix])
@@ -291,6 +311,34 @@ fn measured_wrap_ranges(
         boundaries: result,
         valid_widths,
     }
+}
+
+/// The characters that hang past the edge at the end of a row.
+const HANGING: [char; 2] = [' ', '\t'];
+
+/// Where the row of `text` from `start` to `end` stops counting for its fit.
+///
+/// Spaces and tabs at its end hang past the edge, as in a browser, when a word
+/// stands before them. A break opportunity comes after the spaces, so they
+/// would otherwise have to fit, and a row that its words fill would lose its
+/// last word. A row of nothing but spaces has no word to keep and counts whole.
+fn hanging_end(text: &str, start: usize, end: usize) -> usize {
+    match text[start..end].trim_end_matches(HANGING).len() {
+        0 => end,
+        len => start + len,
+    }
+}
+
+/// `fitting_end`, the end of the row from `start` that fits, moved past the
+/// spaces and tabs after it, which hang as [`hanging_end`] lets them.
+fn hang_past(text: &str, start: usize, fitting_end: usize) -> usize {
+    if text[start..fitting_end]
+        .trim_end_matches(HANGING)
+        .is_empty()
+    {
+        return fitting_end;
+    }
+    text.len() - text[fitting_end..].trim_start_matches(HANGING).len()
 }
 
 /// How many leading candidates fit, by exponential then binary search over `fits(index)`.
@@ -2059,6 +2107,34 @@ mod tests {
         assert_eq!(wrap("abc", 0., WrappingIndent::None), vec![1, 2]);
         // Closing punctuation stays with the preceding Chinese character.
         assert_eq!(wrap("你好，世界", 2., WrappingIndent::None), vec![3, 9]);
+    }
+
+    #[test]
+    fn measured_wrap_keeps_a_row_that_fills_the_width() {
+        // Tenths are not exact in binary, so ten of them sum a hair past
+        // one: a row they fill must still count as fitting.
+        let tenths = |s: &str| s.graphemes(true).fold(px(0.), |sum, _| sum + px(0.1));
+        let wrap = |text: &str| {
+            measured_wrap(
+                text,
+                px(1.),
+                WrappingIndent::None,
+                &mut WrapScratch::default(),
+                tenths,
+            )
+            .boundaries
+            .into_iter()
+            .map(|b| b.ix)
+            .collect::<Vec<_>>()
+        };
+        assert!(tenths("0123456789") > px(1.));
+        assert!(wrap("0123456789").is_empty());
+        // The space after a row that fills the width hangs past the edge.
+        assert_eq!(wrap("0123456789 next"), vec![11]);
+        assert_eq!(wrap("0123 5678 next"), vec![10]);
+        assert!(wrap("0123456789   ").is_empty());
+        // Eleven tenths genuinely overflow the width.
+        assert_eq!(wrap("01234567890"), vec![10]);
     }
 
     #[test]

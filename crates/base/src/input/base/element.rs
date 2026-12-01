@@ -3835,8 +3835,10 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         let text_width = bounds.size.width - reserved_width;
 
         let mut bounds = bounds;
+        // A soft-wrapped row never scrolls sideways, so it takes the whole
+        // width. The editor's right padding holds the caret at a row's end.
         let live_wrap_width = if multi_line && state.soft_wrap {
-            Some(text_width - RIGHT_MARGIN)
+            Some(text_width)
         } else {
             None
         };
@@ -4179,7 +4181,9 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             )
         };
         let mut scroll_size = size(
-            if longest_line_width + reserved_width + RIGHT_MARGIN > bounds.size.width {
+            if live_wrap_width.is_none()
+                && longest_line_width + reserved_width + RIGHT_MARGIN > bounds.size.width
+            {
                 longest_line_width + reserved_width + RIGHT_MARGIN
             } else {
                 longest_line_width
@@ -6414,7 +6418,7 @@ mod tests {
                 layout.text_origin_x + layout.text_width,
                 layout.gutter_origin_x
             );
-            assert_eq!(layout.wrap_width, Some(layout.text_width - RIGHT_MARGIN));
+            assert_eq!(layout.wrap_width, Some(layout.text_width));
         });
     }
 
