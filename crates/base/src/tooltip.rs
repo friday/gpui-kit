@@ -592,6 +592,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated)]
     fn tooltip_priority_exceeds_popup_layer() {
         assert!(TOOLTIP_PRIORITY > crate::POPUP_PRIORITY);
     }

@@ -7,12 +7,11 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, App, Bounds, Context, Edges, Entity, Focusable as _, InteractiveElement,
     IntoElement, Length, MouseDownEvent, ParentElement, Pixels, Styled as _, Subscription, Task,
-    Window, deferred, rems,
+    Window, rems,
 };
-use gpui_base::{DeferredPopover, GlobalState};
+use gpui_base::{DeferredPopover, GlobalState, deferred_popup};
 
 use super::{Enter, Escape, InputEvent, InputState, MoveDown, MoveUp};
-use crate::beyond_window::ExtendBeyondWindow as _;
 use crate::{
     ElementExt as _, Sizable as _, Size, StyledExt as _, ThemeStyled as _,
     list::{ItemsHeight, List, ListDelegate, ListEvent, ListState},
@@ -415,7 +414,7 @@ fn popup(
     cx: &App,
 ) -> AnyElement {
     let side = menu.read(cx).side.clone();
-    deferred(menu_popup(
+    deferred_popup(menu_popup(
         &side,
         ("input-list", input.entity_id()),
         field,
@@ -441,7 +440,6 @@ fn popup(
             .child(list.render(size, side.items_max_h(rems(20.).into()))),
         cx,
     ))
-    .with_priority(gpui_base::POPUP_PRIORITY)
     .extend_beyond_window()
     .into_any_element()
 }

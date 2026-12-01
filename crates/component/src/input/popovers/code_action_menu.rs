@@ -3,8 +3,8 @@ use std::rc::Rc;
 use gpui::{
     Action, AnyElement, App, AppContext, Context, DismissEvent, Empty, Entity, EventEmitter,
     Half as _, InteractiveElement as _, IntoElement, ParentElement, Pixels, Render, RenderOnce,
-    Styled, StyledText, Subscription, WeakEntity, Window, deferred, div, prelude::FluentBuilder,
-    px, relative,
+    Styled, StyledText, Subscription, WeakEntity, Window, div, prelude::FluentBuilder, px,
+    relative,
 };
 use gpui_base::TestSupportExt as _;
 pub(crate) use gpui_base::input::CodeActionItem;
@@ -12,7 +12,7 @@ pub(crate) use gpui_base::input::CodeActionItem;
 const MAX_MENU_WIDTH: Pixels = px(320.);
 const MAX_MENU_HEIGHT: Pixels = px(480.);
 
-use crate::beyond_window::{ExtendBeyondWindow as _, beyond_window_area};
+use crate::beyond_window::beyond_window_area;
 use crate::{
     ActiveTheme, IndexPath, Selectable, actions, h_flex,
     input::{
@@ -301,7 +301,7 @@ impl Render for CodeActionMenu {
         let list = self.list.clone();
         let menu = cx.weak_entity();
 
-        deferred(CaretAnchoredPopup::new(
+        gpui_base::deferred_popup(CaretAnchoredPopup::new(
             self.state.clone(),
             move |anchor, window, cx| {
                 let right = beyond_window_area(window)
@@ -330,7 +330,6 @@ impl Render for CodeActionMenu {
                     .into_any_element()
             },
         ))
-        .with_priority(gpui_base::POPUP_PRIORITY)
         .extend_beyond_window()
         .into_any_element()
     }

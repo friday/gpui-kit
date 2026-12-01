@@ -3,12 +3,12 @@ use std::{ops::Range, rc::Rc};
 use gpui::{
     AnyElement, App, AppContext as _, AvailableSpace, Bounds, Element, ElementId, Entity,
     InteractiveElement, IntoElement, MouseExitEvent, MouseMoveEvent, ParentElement as _, Pixels,
-    Point, Render, Style, StyleRefinement, Styled, Window, deferred, div, point, px,
+    Point, Render, Style, StyleRefinement, Styled, Window, div, point, px,
 };
 
 use gpui_base::TestSupportExt as _;
 
-use crate::beyond_window::{ExtendBeyondWindow as _, beyond_window_area};
+use crate::beyond_window::beyond_window_area;
 use crate::{
     ActiveTheme as _, StyledExt, ThemeStyled as _,
     input::{EditorState, popovers::render_markdown},
@@ -132,14 +132,13 @@ impl Element for Popover {
         let Some(trigger_bounds) = self.trigger_bounds(cx) else {
             return (div().into_any_element().request_layout(window, cx), None);
         };
-        let mut layer = deferred(PopoverSurface {
+        let mut layer = gpui_base::deferred_popup(PopoverSurface {
             editor: self.editor.clone(),
             trigger_bounds,
             style: self.style.clone(),
             content_builder: self.content_builder.clone(),
             content: None,
         })
-        .with_priority(gpui_base::POPUP_PRIORITY)
         .extend_beyond_window()
         .into_any_element();
         (layer.request_layout(window, cx), Some(layer))

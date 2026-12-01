@@ -15,7 +15,9 @@ use gpui::{
     ParentElement as _, Pixels, Render, RenderOnce, Styled, Subscription, WeakFocusHandle, Window,
     canvas, deferred, div, prelude::FluentBuilder as _,
 };
-use gpui_base::{TextSelection, TextSelectionScopeId, motion::Presence};
+use gpui_base::{
+    ABOVE_LAYERS_PRIORITY, TextSelection, TextSelectionScopeId, deferred_sheet, motion::Presence,
+};
 use std::{any::TypeId, cell::Cell, rc::Rc};
 
 pub(crate) fn init(cx: &mut App) {
@@ -237,9 +239,11 @@ impl WindowState {
             _ => (None, None, None, None),
         };
 
-        // Base dialogs are deferred at 10 + their layer index. Defer the whole
-        // notification stack after every dialog, including embedded Base forms.
-        let priority = 11 + root.read(cx).active_dialogs.len();
+        // The one layer that is never occluded: a toast reports the outcome
+        // of the action the user just took, and an open dropdown or dialog is
+        // exactly the situation where that outcome matters most. The stacking
+        // module reserves the band above every dialog for it, and a popup
+        // opened in a dialog stays below.
         // Keep toasts out from under the system bars and the on-screen keyboard.
         let safe_insets = window_border::window_safe_insets(window);
 
@@ -262,7 +266,7 @@ impl WindowState {
                             .child(root.read(cx).notification.clone()),
                     ),
             )
-            .with_priority(priority),
+            .with_priority(ABOVE_LAYERS_PRIORITY),
         )
     }
 
@@ -283,12 +287,12 @@ impl WindowState {
 
             let size = sheet.size;
 
-            return Some(
-                div()
-                    .relative()
-                    .child(sheet)
-                    .on_prepaint(move |_, _, cx| root.update(cx, |r, _| r.sheet_size = Some(size))),
-            );
+            // The sheet is a place in the window, below every dialog: it
+            // defers above whatever the application defers over its own
+            // content, and the open dialogs number their bands above it.
+            return Some(deferred_sheet(div().relative().child(sheet).on_prepaint(
+                move |_, _, cx| root.update(cx, |r, _| r.sheet_size = Some(size)),
+            )));
         }
 
         None
@@ -968,8 +972,8 @@ mod tests {
     use crate::WindowExt as _;
     use gpui::{
         AppContext as _, Bounds, Context, FocusHandle, InteractiveElement as _, IntoElement,
-        ParentElement as _, Pixels, Render, Styled as _, TestAppContext, VisualTestContext, Window,
-        canvas, div, px, size,
+        ParentElement as _, Pixels, Render, StatefulInteractiveElement as _, Styled as _,
+        TestAppContext, VisualTestContext, Window, canvas, div, px, size,
     };
     use std::{cell::Cell, rc::Rc, time::Duration};
 
@@ -1194,5 +1198,187 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let picked = picked.borrow().clone().expect("an element is picked");
         assert!(picked.contains("pick-target"), "picked {picked}");
+    }
+
+    type Painted = Rc<std::cell::RefCell<Vec<&'static str>>>;
+
+    /// A surface that notes its name as it paints.
+    fn mark(name: &'static str, painted: &Painted) -> impl IntoElement + use<> {
+        let painted = painted.clone();
+        div().size(px(20.)).child(
+            canvas(
+                |_, _, _| {},
+                move |_, _, _, _| painted.borrow_mut().push(name),
+            )
+            .size_full(),
+        )
+    }
+
+    /// A window whose content defers one element over itself, as an
+    /// application defers a pane held back or a pill.
+    fn window_with_deferred_content<'a>(
+        cx: &'a mut TestAppContext,
+        painted: &Painted,
+    ) -> &'a mut gpui::VisualTestContext {
+        cx.update(|cx| {
+            crate::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let (_, window) = cx.add_window_view({
+            let painted = painted.clone();
+            move |window, cx| {
+                let view = cx.new(|_| OrderHarness { painted });
+                crate::Root::new(view, window, cx)
+            }
+        });
+        window.simulate_resize(size(px(1000.), px(800.)));
+        window
+    }
+
+    struct OrderHarness {
+        painted: Painted,
+    }
+
+    impl Render for OrderHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let painted = self.painted.clone();
+            div()
+                .size_full()
+                .child(gpui::deferred(mark("app", &painted)).with_priority(1))
+        }
+    }
+
+    /// Every window layer defers: whatever an application defers over its own
+    /// content paints under the sheet, the dialogs, their popups and the
+    /// toasts, in that order.
+    #[gpui::test]
+    fn the_layers_paint_over_what_the_app_defers(cx: &mut TestAppContext) {
+        use crate::WindowExt as _;
+        use crate::notification::Notification;
+        use gpui_base::deferred_popup;
+
+        let painted = Painted::default();
+        let window = window_with_deferred_content(cx, &painted);
+
+        window.update(|window, cx| {
+            let sheet_painted = painted.clone();
+            window.open_sheet(cx, move |sheet, _, _| {
+                sheet.title("Panel").child(mark("sheet", &sheet_painted))
+            });
+            let dialog_painted = painted.clone();
+            let popup_painted = painted.clone();
+            window.open_dialog(cx, move |dialog, _, _| {
+                dialog
+                    .title("Prune")
+                    .child(mark("dialog", &dialog_painted))
+                    .child(deferred_popup(mark("dialog popup", &popup_painted)))
+            });
+            let toast_painted = painted.clone();
+            window.push_notification(
+                Notification::new()
+                    .content(move |_, _, _| mark("toast", &toast_painted).into_any_element()),
+                cx,
+            );
+        });
+        window.run_until_parked();
+        // A frame for the layers to mount and one for the popup nested in
+        // the dialog, as in the stacking suite.
+        for _ in 0..3 {
+            painted.borrow_mut().clear();
+            window.update(|window, cx| window.draw(cx).clear(cx));
+        }
+
+        assert_eq!(
+            *painted.borrow(),
+            ["app", "sheet", "dialog", "dialog popup", "toast"]
+        );
+    }
+
+    /// A target an application defers over its whole content, taking every
+    /// click nothing above it takes first.
+    struct ClicksHarness {
+        clicks: Rc<Cell<usize>>,
+    }
+
+    impl Render for ClicksHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let clicks = self.clicks.clone();
+            gpui::deferred(
+                div()
+                    .id("app-target")
+                    .occlude()
+                    .absolute()
+                    .inset_0()
+                    .on_click(move |_, _, _| clicks.set(clicks.get() + 1)),
+            )
+            .with_priority(1)
+        }
+    }
+
+    /// Clicks follow the paint: a dialog or a toast takes the pointer where
+    /// it covers what the application deferred.
+    #[gpui::test]
+    fn the_layers_take_the_clicks_over_a_deferred_target(cx: &mut TestAppContext) {
+        use crate::WindowExt as _;
+        use gpui::Modifiers;
+
+        cx.update(|cx| {
+            crate::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let clicks = Rc::new(Cell::new(0));
+        let counter = clicks.clone();
+        let (_, window) = cx.add_window_view(move |window, cx| {
+            let view = cx.new(|_| ClicksHarness { clicks: counter });
+            crate::Root::new(view, window, cx)
+        });
+        window.simulate_resize(size(px(1000.), px(800.)));
+        window.update(|window, cx| window.draw(cx).clear(cx));
+
+        // The target takes a click where nothing covers it.
+        window.simulate_click(gpui::point(px(500.), px(700.)), Modifiers::default());
+        assert_eq!(clicks.get(), 1);
+
+        // A dialog takes the clicks where it covers the target.
+        window.update(|window, cx| {
+            window.open_dialog(cx, |dialog, _, _| {
+                dialog.title("Prune").child("Prune these?")
+            })
+        });
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        let surface = window.debug_bounds("dialog-0").unwrap().center();
+        window.simulate_click(surface, Modifiers::default());
+        assert_eq!(
+            clicks.get(),
+            1,
+            "the dialog took the click, not the target under it"
+        );
+
+        // And a toast takes them where it lands on the target.
+        use crate::notification::Notification;
+        window.update(|window, cx| {
+            window.push_notification(
+                Notification::new().content(|_, _, _| {
+                    div()
+                        .debug_selector(|| "toast-probe".to_string())
+                        .py_2()
+                        .px_3()
+                        .child("Pruned")
+                        .into_any_element()
+                }),
+                cx,
+            )
+        });
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        let toast = window.debug_bounds("toast-probe").unwrap().center();
+        window.simulate_click(toast, Modifiers::default());
+        assert_eq!(
+            clicks.get(),
+            1,
+            "the toast took the click, not the target under it"
+        );
     }
 }

@@ -8,8 +8,8 @@ use gpui::{
     FocusHandle, Focusable, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId,
     InteractiveElement, IntoElement, KeyBinding, LayoutId, LongPressEvent, MouseButton,
     MouseDownEvent, ParentElement, Pixels, Point, Position, Style, StyleRefinement, Styled,
-    Subscription, TouchPhase, Window, actions, anchored, deferred, div, point,
-    prelude::FluentBuilder as _, px,
+    Subscription, TouchPhase, Window, actions, anchored, div, point, prelude::FluentBuilder as _,
+    px,
 };
 
 use crate::{input::AnyInputState, menu::PopupMenu, root::WindowState};
@@ -239,9 +239,8 @@ struct DeferredMenu {
 impl DeferredMenu {
     #[cfg(not(feature = "gpui-fast"))]
     fn build_menu(&self, window: &mut Window) -> AnyElement {
-        deferred(anchored().child(self.scroll_blocker(window).child(self.menu())))
-            .with_priority(gpui_base::POPUP_PRIORITY)
-            .into_any()
+        gpui_base::deferred_popup(anchored().child(self.scroll_blocker(window).child(self.menu())))
+            .into_any_element()
     }
 
     /// The menu is shown beyond the window, in a layer of its own; the scroll
@@ -249,15 +248,10 @@ impl DeferredMenu {
     #[cfg(feature = "gpui-fast")]
     fn build_menu(&self, window: &mut Window) -> AnyElement {
         div()
-            .child(
-                deferred(anchored().child(self.scroll_blocker(window)))
-                    .with_priority(gpui_base::POPUP_PRIORITY),
-            )
-            .child(
-                deferred(self.menu())
-                    .with_priority(gpui_base::POPUP_PRIORITY)
-                    .beyond_window(),
-            )
+            .child(gpui_base::deferred_popup(
+                anchored().child(self.scroll_blocker(window)),
+            ))
+            .child(gpui_base::deferred_popup(self.menu()).extend_beyond_window())
             .into_any_element()
     }
 

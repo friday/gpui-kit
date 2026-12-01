@@ -2,8 +2,8 @@ use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, DismissEvent, Edges, ElementId, Entity,
     EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, Length,
     MouseDownEvent, ParentElement, Pixels, Render, RenderOnce, SharedString,
-    StatefulInteractiveElement, StyleRefinement, Styled, Window, deferred, div,
-    prelude::FluentBuilder, px, rems,
+    StatefulInteractiveElement, StyleRefinement, Styled, Window, div, prelude::FluentBuilder, px,
+    rems,
 };
 
 use gpui_base::LogicalStyledExt as _;
@@ -12,7 +12,6 @@ use rust_i18n::t;
 pub use crate::select::Caret;
 
 use crate::ThemeStyled as _;
-use crate::beyond_window::ExtendBeyondWindow as _;
 use crate::{
     ActiveTheme, Disableable, ElementExt as _, Icon, IconName, IndexPath, Sizable, Size,
     StyleSized, StyledExt, h_flex,
@@ -727,7 +726,7 @@ where
                 ))
                 .when(self.state.open, |this| {
                     this.child(
-                        deferred(render_popup_shell(
+                        gpui_base::deferred_popup(render_popup_shell(
                             ("combobox-popup", cx.entity_id()),
                             &self.state.list,
                             self.state.menu_width,
@@ -740,7 +739,6 @@ where
                             dismiss_handler,
                             cx,
                         ))
-                        .with_priority(gpui_base::POPUP_PRIORITY)
                         .extend_beyond_window(),
                     )
                 }),

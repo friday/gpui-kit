@@ -3,7 +3,7 @@ use std::{ops::Range, rc::Rc};
 use gpui::{
     Action, AnyElement, App, AppContext, Context, DismissEvent, Empty, Entity, EventEmitter,
     HighlightStyle, InteractiveElement as _, IntoElement, ParentElement, Pixels, Render,
-    RenderOnce, SharedString, Styled, StyledText, Subscription, WeakEntity, Window, deferred, div,
+    RenderOnce, SharedString, Styled, StyledText, Subscription, WeakEntity, Window, div,
     prelude::FluentBuilder, px, rems,
 };
 use gpui_base::TestSupportExt as _;
@@ -48,7 +48,7 @@ fn retained_highlight_ranges(
     merged
 }
 
-use crate::beyond_window::{ExtendBeyondWindow as _, beyond_window_area};
+use crate::beyond_window::beyond_window_area;
 use crate::{
     ActiveTheme, IndexPath, Selectable, ThemeStyled as _, actions, h_flex,
     input::{
@@ -431,7 +431,7 @@ impl Render for CompletionMenu {
         let list = self.list.clone();
         let menu = cx.weak_entity();
 
-        deferred(CaretAnchoredPopup::new(
+        gpui_base::deferred_popup(CaretAnchoredPopup::new(
             self.editor.clone(),
             move |anchor, window, cx| {
                 // `anchor` is in window coordinates, from the current frame.
@@ -495,7 +495,6 @@ impl Render for CompletionMenu {
                     .into_any_element()
             },
         ))
-        .with_priority(gpui_base::POPUP_PRIORITY)
         .extend_beyond_window()
         .into_any_element()
     }

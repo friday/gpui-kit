@@ -1,7 +1,6 @@
 use crate::ThemeStyled as _;
 use crate::actions::{Cancel, Confirm, SelectDown, SelectUp};
 use crate::actions::{SelectLeft, SelectRight};
-use crate::beyond_window::ExtendBeyondWindow as _;
 use crate::menu::menu_item::MenuItemElement;
 use crate::scroll::ScrollableElement;
 use crate::{ActiveTheme, ElementExt, Icon, IconName, Sizable as _, h_flex, v_flex};
@@ -10,7 +9,7 @@ use gpui::{
     Action, Anchor, AnyElement, App, AppContext, AvailableSpace, Bounds, Context, DismissEvent,
     Edges, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
     KeyBinding, ParentElement, Pixels, Rems, Render, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, WeakEntity, Window, anchored, canvas, deferred, div,
+    StatefulInteractiveElement, Styled, WeakEntity, Window, anchored, canvas, div,
     prelude::FluentBuilder, px, rems,
 };
 use gpui::{ClickEvent, Half, MouseDownEvent, OwnedMenuItem, Point, Subscription};
@@ -366,24 +365,6 @@ pub struct PopupMenu {
     /// The side of its parent menu this submenu is on, as last drawn.
     side: Side,
 
-    /// Paint priority for this menu layer. The top-level menu starts at 1 and
-    /// each nested submenu increments it, so deeper levels are always drawn on
-    /// top of shallower ones. This fixes background content (e.g. the
-    /// underlying list) bleeding through multi-level submenus, which happens
-    /// when nested `anchored` popovers share the same paint order.
-    ///
-    /// The top-level menu relies on its container (e.g. `Popover`,
-    /// `ContextMenu`) to `deferred`-draw it, and each submenu is deferred once
-    /// in `render_item` with `priority + 1`. Keeping a single deferred layer
-    /// per level matters because GPUI caps nested deferred depth (see
-    /// `prepaint_deferred_draws`).
-    ///
-    /// Deferring is also what lets a submenu open from a `scrollable` menu:
-    /// GPUI paints a deferred draw at the window level with no inherited
-    /// content mask, so the items container's `overflow_y_scroll` clip never
-    /// reaches it, while the scroll offset is still baked into its anchor.
-    priority: usize,
-
     _subscriptions: Vec<Subscription>,
 }
 
@@ -410,7 +391,6 @@ impl PopupMenu {
             external_link_icon: true,
             size: Size::default(),
             side: Side::Right,
-            priority: gpui_base::POPUP_PRIORITY,
             _subscriptions: vec![],
         }
     }
@@ -788,10 +768,8 @@ impl PopupMenu {
         let label = label.into();
         let submenu = PopupMenu::build(window, cx, f);
         let parent_menu = cx.entity().downgrade();
-        let parent_priority = self.priority;
         submenu.update(cx, |view, _| {
             view.parent_menu = Some(parent_menu);
-            view.priority = parent_priority + 1;
             view.accessibility_label
                 .get_or_insert_with(|| label.clone());
         });
@@ -810,7 +788,7 @@ impl PopupMenu {
     }
 
     /// Replace all menu items by re-running a builder on this menu, keeping its
-    /// identity (focus, parent menu, layer priority).
+    /// identity (focus, parent menu).
     ///
     /// For menus whose content arrives asynchronously after the menu is shown,
     /// e.g. swapping a "loading…" placeholder for the loaded items:
@@ -1593,7 +1571,6 @@ impl PopupMenu {
                 )
                 .when(selected, |this| {
                     let menu = menu.clone();
-                    let priority = self.priority + 1;
                     let (corner, anchor) = submenu_attachment(LayoutDirection::global(cx).is_rtl());
                     // Built once the item is placed and attached to it, with no
                     // offset: a platform that places popups itself flips it
@@ -1601,7 +1578,7 @@ impl PopupMenu {
                     this.child(
                         canvas(
                             move |item, window, cx| {
-                                let mut submenu = deferred(
+                                let mut submenu = gpui_base::deferred_popup(
                                     anchored()
                                         .attach(submenu_target(item, window.rem_size()), corner)
                                         .anchor(anchor)
@@ -1614,7 +1591,6 @@ impl PopupMenu {
                                                 .child(menu),
                                         ),
                                 )
-                                .with_priority(priority)
                                 .extend_beyond_window()
                                 .into_any_element();
                                 submenu.prepaint_as_root(
@@ -1671,13 +1647,11 @@ impl Render for PopupMenu {
         // navigation and their accessible name treat them the same as
         // `submenu()`-built children.
         let parent = cx.entity().downgrade();
-        let parent_priority = self.priority;
         for item in &self.menu_items {
             if let PopupMenuItem::Submenu { label, menu, .. } = item {
                 if menu.read(cx).parent_menu.is_none() {
                     menu.update(cx, |menu, _| {
                         menu.parent_menu = Some(parent.clone());
-                        menu.priority = parent_priority + 1;
                         menu.accessibility_label
                             .get_or_insert_with(|| label.clone());
                     });
@@ -2023,7 +1997,8 @@ mod tests {
         Entity<PopupMenu>,
         &mut gpui::VisualTestContext,
     ) {
-        use gpui::{WindowBounds, WindowOptions, point, size};
+        use crate::beyond_window::ExtendBeyondWindow as _;
+        use gpui::{WindowBounds, WindowOptions, deferred, point, size};
 
         struct MenuHost {
             menu: Entity<PopupMenu>,

@@ -22,12 +22,12 @@ use gpui::{
     actions, deferred, div, hsla, prelude::FluentBuilder as _, px,
 };
 use gpui_base::{
-    ColorTokens, Dialog, POPUP_PRIORITY, Placement, RadiusTokens, Sheet, SpacingTokens,
+    ABOVE_LAYERS_PRIORITY, ColorTokens, Dialog, Placement, RadiusTokens, Sheet, SpacingTokens,
     StyledExt as _, TextSelection, TextSelectionLayer, Theme, Toast, ToastManager, ToastMotion,
     ToastOptions, ToastStack, ToastStackState, TooltipOverlay, TooltipTransition,
     active_focus_trap,
     animation::{EffectTransition, ease_in_out_cubic, ease_out_cubic},
-    v_flex,
+    deferred_sheet, v_flex,
 };
 
 use crate::{scope, view::ScriptView};
@@ -52,10 +52,11 @@ const TOAST_VISIBLE_LIMIT: usize = 3;
 
 /// Paint priority of the toast layer.
 ///
-/// Above [`POPUP_PRIORITY`] because a toast reports the outcome of the action
-/// the user just took, and an open dropdown or dialog is exactly the situation
-/// where that outcome matters most. It is the one layer that is never occluded.
-const TOAST_PRIORITY: usize = POPUP_PRIORITY + 1;
+/// At the band the stacking module reserves above every dialog because a
+/// toast reports the outcome of the action the user just took, and an open
+/// dropdown or dialog is exactly the situation where that outcome matters
+/// most. It is the one layer that is never occluded.
+const TOAST_PRIORITY: usize = ABOVE_LAYERS_PRIORITY;
 
 /// Width of the toast column. The single geometric constant in this module:
 /// toasts are anchored to a viewport corner, so unlike every other overlay here
@@ -74,16 +75,17 @@ const TOAST_WIDTH: gpui::Pixels = px(320.);
 ///
 /// Painted back to front, each layer above the one before it:
 ///
-/// 1. **Content** — the script's root view.
-/// 2. **Sheet** — at most one, anchored to a viewport edge. A sheet is a
-///    *place* in the window, so it sits below the dialog stack: a dialog raised
-///    from inside a sheet must be readable, and a sheet raised under a dialog
-///    must not cover it.
-/// 3. **Dialog stack** — in open order, oldest at the bottom. Each dialog is
-///    deferred at `10 + index`, so a later dialog always paints over an earlier
-///    one regardless of the order the elements were built in.
-/// 4. **Toasts** — above the overlay stack, at the root's toast priority.
-/// 5. **Tooltip** — one layer, always topmost. Base defers it above every
+/// 1. **Content**: the script's root view.
+/// 2. **Sheet**: at most one, anchored to a viewport edge, deferred at the
+///    stacking module's sheet band. A sheet is a *place* in the window, so it
+///    sits below the dialog stack: a dialog raised from inside a sheet must be
+///    readable, and a sheet raised under a dialog must not cover it.
+/// 3. **Dialog stack**: in open order, oldest at the bottom. Each dialog is
+///    deferred at its index in the open stack, so a later dialog always paints
+///    over an earlier one regardless of the order the elements were built in.
+/// 4. **Toasts**: above the overlay stack, at the stacking module's band
+///    reserved for what must never be covered.
+/// 5. **Tooltip**: one layer, always topmost. Base defers it above every
 ///    priority the root uses, so it is the one layer whose order is not the
 ///    root's to choose.
 ///
@@ -884,7 +886,10 @@ impl Render for ShellRoot {
                     .clone()
                     .cached(StyleRefinement::default().size_full()),
             )
-            .children(self.sheet_layer(corners, &colors, &spacing, cx))
+            .children(
+                self.sheet_layer(corners, &colors, &spacing, cx)
+                    .map(deferred_sheet),
+            )
             .children(self.dialog_layer(corners, &colors, &radius, &spacing, cx))
             .child(self.toast_layer(&colors, &radius, &spacing, cx))
             .child(self.tooltip_overlay.clone())

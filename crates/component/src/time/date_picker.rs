@@ -4,13 +4,12 @@ use gpui::{
     App, AppContext, Bounds, ClickEvent, Context, ElementId, Empty, Entity, EventEmitter,
     FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding, MouseDownEvent,
     ParentElement as _, Pixels, Render, RenderOnce, SharedString, StatefulInteractiveElement as _,
-    StyleRefinement, Styled, Subscription, Window, deferred, div, prelude::FluentBuilder as _, px,
+    StyleRefinement, Styled, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use jiff::civil::{self, Weekday};
 use rust_i18n::t;
 
 use crate::ThemeStyled as _;
-use crate::beyond_window::ExtendBeyondWindow as _;
 use crate::{
     ActiveTheme, Disableable, Icon, IconName, Sizable, Size, StyleSized as _, StyledExt as _,
     actions::{Cancel, Confirm},
@@ -797,7 +796,7 @@ impl RenderOnce for DatePicker {
             )
             .when(state.open, |this| {
                 this.child(
-                    deferred(crate::popover::dropdown_popup(
+                    gpui_base::deferred_popup(crate::popover::dropdown_popup(
                         ("date-picker-popup", self.state.entity_id()),
                         state.bounds,
                         div()
@@ -858,7 +857,6 @@ impl RenderOnce for DatePicker {
                             ),
                         cx,
                     ))
-                    .with_priority(gpui_base::POPUP_PRIORITY)
                     .extend_beyond_window(),
                 )
             })
