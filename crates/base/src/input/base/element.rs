@@ -3895,6 +3895,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         let style = window.text_style();
         let font = style.font();
         let text_size = style.font_size.to_pixels(window.rem_size());
+        let rows_before = self.state.read(cx).display_map.rows_version();
         // Past the end of a line there are no glyphs to hit-test against, so a pointer
         // out there is measured in spaces instead.
         let space_width = {
@@ -4010,6 +4011,12 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
                 state.display_map.on_layout_changed(wrap_width, cx);
                 state.display_map.set_wrapping_indent(wrapping_indent, cx);
             });
+        }
+        // Edits and folds move the rows outside of layout, so what moves them
+        // here is the wrap itself.
+        if self.state.read(cx).display_map.rows_version() != rows_before {
+            self.state
+                .update(cx, |_, cx| cx.emit(super::InputEvent::Rewrap));
         }
 
         let line_height = window.line_height();

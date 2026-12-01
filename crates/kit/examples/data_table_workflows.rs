@@ -238,7 +238,7 @@ impl Orders {
                             }
                         }
                     }
-                    InputEvent::Focus => {}
+                    InputEvent::Focus | InputEvent::Rewrap => {}
                 },
             );
 
