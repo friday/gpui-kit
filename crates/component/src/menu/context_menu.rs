@@ -8,7 +8,7 @@ use gpui::{
     FocusHandle, Focusable, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId,
     InteractiveElement, IntoElement, KeyBinding, LayoutId, LongPressEvent, MouseButton,
     MouseDownEvent, ParentElement, Pixels, Point, Position, Style, StyleRefinement, Styled,
-    Subscription, TouchPhase, Window, actions, anchored, deferred, div, point, px,
+    Subscription, TouchPhase, Window, actions, anchored, div, point, px,
 };
 
 use crate::{input::AnyInputState, menu::PopupMenu, root::WindowState};
@@ -226,7 +226,7 @@ struct DeferredMenu {
 
 impl DeferredMenu {
     fn build_menu(&self, window: &mut Window) -> AnyElement {
-        deferred(
+        gpui_base::deferred_popup(
             anchored().child(
                 div()
                     .w(window.bounds().size.width)
@@ -243,8 +243,7 @@ impl DeferredMenu {
                     ),
             ),
         )
-        .with_priority(gpui_base::POPUP_PRIORITY)
-        .into_any()
+        .into_any_element()
     }
 }
 

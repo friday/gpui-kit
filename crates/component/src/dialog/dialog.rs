@@ -253,6 +253,9 @@ impl BaseDialogRoot {
     fn layer(self, index: usize, topmost: bool) -> Self {
         map_base_root!(self, layer(index, topmost))
     }
+    fn stack_layer(self, index: usize) -> Self {
+        map_base_root!(self, stack_layer(index))
+    }
     fn focus_handle(self, focus: FocusHandle) -> Self {
         map_base_root!(self, focus_handle(focus))
     }
@@ -776,6 +779,10 @@ impl RenderOnce for Dialog {
                             .take()
                             .expect("Dialog base host is always present")
                             .layer(self.id, is_topmost)
+                            // The band follows the place in the open stack,
+                            // not the dialog's stable identity, so a long-lived
+                            // window does not walk its bands upward.
+                            .stack_layer(self.layer_ix)
                             .focus_handle(self.focus_handle.clone())
                             .accessibility_label(self.accessible_title.clone())
                             .accessibility_description(self.accessible_description.clone())

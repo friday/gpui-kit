@@ -7,8 +7,8 @@ use std::{
 use gpui::{
     AnyElement, App, ClickEvent, FocusHandle, InteractiveElement as _, IntoElement, KeyBinding,
     MouseButton, ParentElement, Pixels, RenderOnce, Role, SharedString,
-    StatefulInteractiveElement as _, StyleRefinement, Styled, Window, anchored, deferred, div,
-    point, prelude::FluentBuilder as _, px,
+    StatefulInteractiveElement as _, StyleRefinement, Styled, Window, anchored, div, point,
+    prelude::FluentBuilder as _, px,
 };
 use smallvec::SmallVec;
 
@@ -162,6 +162,7 @@ pub struct Dialog {
     accessibility_label: Option<SharedString>,
     accessibility_description: Option<SharedString>,
     layer: usize,
+    stack_layer: Option<usize>,
     keyboard: bool,
     overlay_closable: bool,
     topmost: bool,
@@ -466,6 +467,7 @@ impl Dialog {
             accessibility_label: None,
             accessibility_description: None,
             layer: 0,
+            stack_layer: None,
             keyboard: true,
             overlay_closable: true,
             topmost: true,
@@ -556,6 +558,17 @@ impl Dialog {
         self.topmost = topmost;
         self
     }
+
+    /// Sets the dialog's place in the open stack, which decides its paint
+    /// band.
+    ///
+    /// [`Self::layer`] names the dialog and must stay stable for its whole
+    /// life. The stack position moves as dialogs open and close, so it is
+    /// stated apart from the name.
+    pub fn stack_layer(mut self, index: usize) -> Self {
+        self.stack_layer = Some(index);
+        self
+    }
     #[doc(hidden)]
     pub fn focus_handle(mut self, value: FocusHandle) -> Self {
         self.focus = value;
@@ -608,7 +621,8 @@ impl RenderOnce for Dialog {
         let frame = window_frame(window, cx);
         let frame_bounds = frame.bounds();
 
-        deferred(
+        crate::stacking::deferred_dialog(
+            self.stack_layer.unwrap_or(self.layer),
             anchored().position(point(px(0.), px(0.))).child(
                 div()
                     .id(("dialog-host", self.layer))
@@ -718,7 +732,6 @@ impl RenderOnce for Dialog {
                     .refine_style(&self.style),
             ),
         )
-        .with_priority(10 + self.layer)
         .into_any_element()
     }
 }

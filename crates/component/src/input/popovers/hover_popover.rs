@@ -3,7 +3,7 @@ use std::{ops::Range, rc::Rc};
 use gpui::{
     AnyElement, App, AppContext as _, AvailableSpace, Bounds, Element, ElementId, Entity,
     InteractiveElement, IntoElement, MouseDownEvent, MouseMoveEvent, ParentElement as _, Pixels,
-    Render, StyleRefinement, Styled, Window, deferred, div, point, px,
+    Render, StyleRefinement, Styled, Window, div, point, px,
 };
 
 use gpui_base::TestSupportExt as _;
@@ -154,7 +154,7 @@ impl Element for Popover {
         let bottom_space = (viewport.height - trigger_bounds.bottom() - inset).max(px(0.));
         let max_height = (window.rem_size() * 20.).min(top_space.max(bottom_space));
 
-        let mut popover = deferred(
+        let mut popover = gpui_base::deferred_popup(
             div()
                 .id("hover-popover-content")
                 .test_support()
@@ -181,7 +181,6 @@ impl Element for Popover {
                         .overflow_y_scrollbar(),
                 ),
         )
-        .with_priority(gpui_base::POPUP_PRIORITY)
         .into_any_element();
 
         let popover_size = popover.layout_as_root(AvailableSpace::min_size(), window, cx);

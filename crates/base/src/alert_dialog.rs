@@ -223,6 +223,10 @@ impl AlertDialog {
         self.0 = self.0.backdrop_inert(value);
         self
     }
+    pub fn stack_layer(mut self, index: usize) -> Self {
+        self.0 = self.0.stack_layer(index);
+        self
+    }
     pub fn popup(mut self, element: impl IntoElement) -> Self {
         self.0 = self.0.popup(element);
         self

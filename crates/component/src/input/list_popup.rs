@@ -7,9 +7,9 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, App, Bounds, Context, Edges, Entity, Focusable as _, InteractiveElement,
     IntoElement, MouseDownEvent, ParentElement, Pixels, Styled as _, Subscription, Task, Window,
-    deferred, rems,
+    rems,
 };
-use gpui_base::{DeferredPopover, GlobalState};
+use gpui_base::{DeferredPopover, GlobalState, deferred_popup};
 
 use super::{Enter, Escape, InputEvent, InputState, MoveDown, MoveUp};
 use crate::{
@@ -399,7 +399,7 @@ fn popup(
     field: Bounds<Pixels>,
     cx: &App,
 ) -> AnyElement {
-    deferred(crate::popover::dropdown_popup(
+    deferred_popup(crate::popover::dropdown_popup(
         ("input-list", input.entity_id()),
         field,
         v_flex()
@@ -423,7 +423,6 @@ fn popup(
             .child(list.render(size)),
         cx,
     ))
-    .with_priority(gpui_base::POPUP_PRIORITY)
     .into_any_element()
 }
 
