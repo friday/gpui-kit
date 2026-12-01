@@ -1634,14 +1634,15 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         bounds: &Bounds<Pixels>,
     ) -> Option<Path> {
         let corners = Self::layout_range_corners(&range, last_layout)?;
-        let points = frame_outline_points(&corners);
         let origin = bounds.origin + point(last_layout.text_origin_x, px(0.));
         let mut builder = gpui::PathBuilder::fill();
-        builder.move_to(origin + *points.first()?);
-        for point in points.iter().skip(1) {
-            builder.line_to(origin + *point);
+        for points in row_run_outlines(&corners) {
+            builder.move_to(origin + *points.first()?);
+            for point in points.iter().skip(1) {
+                builder.line_to(origin + *point);
+            }
+            builder.close();
         }
-        builder.close();
         builder.build().ok()
     }
 
@@ -3743,6 +3744,16 @@ fn print_points_as_svg_path(
             println!("L{},{}", p.x.as_f32() as i32, p.y.as_f32() as i32);
         }
     }
+}
+
+/// The outline of each run of rows that touch. Rows apart, like the rows of
+/// a line above spacers and the next line's below them, get an outline each,
+/// so the gap between them stays out of every outline.
+fn row_run_outlines(corners: &[Corners<Point<Pixels>>]) -> Vec<Vec<Point<Pixels>>> {
+    corners
+        .chunk_by(|above, below| above.bottom_left.y == below.top_left.y)
+        .map(frame_outline_points)
+        .collect()
 }
 
 fn frame_outline_points(corners: &[Corners<Point<Pixels>>]) -> Vec<Point<Pixels>> {
@@ -9583,6 +9594,22 @@ mod tests {
             assert!(second.get_ranges(cx).is_empty());
             window.draw(cx).clear(cx);
         });
+    }
+
+    /// Rows apart get an outline each, so a selection leaves the spacer rows
+    /// between two lines bare.
+    #[test]
+    fn rows_apart_are_outlined_apart() {
+        let row = |left: f32, right: f32, top: f32| Corners {
+            top_left: point(px(left), px(top)),
+            top_right: point(px(right), px(top)),
+            bottom_left: point(px(left), px(top + 10.)),
+            bottom_right: point(px(right), px(top + 10.)),
+        };
+        let outlines = row_run_outlines(&[row(20., 40., 0.), row(0., 40., 10.), row(0., 30., 40.)]);
+        assert_eq!(outlines.len(), 2, "{outlines:?}");
+        assert!(outlines[0].iter().all(|point| point.y <= px(20.)));
+        assert!(outlines[1].iter().all(|point| point.y >= px(40.)));
     }
 
     #[test]
