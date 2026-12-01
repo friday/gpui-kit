@@ -1,6 +1,6 @@
 //! Window roots and presentation-layer plugins.
 use crate::input::Copy;
-use crate::{StyledExt, TextSelectionLayer};
+use crate::{StyledExt, TextSelectionLayer, WindowFrame};
 use gpui::{
     Action, AnyElement, AnyView, App, AppContext, ClipboardItem, Context, Div, Entity, Global,
     InteractiveElement, IntoElement, KeyBinding, ParentElement, Render, Stateful, StyleRefinement,
@@ -112,6 +112,17 @@ pub trait RootPlugin: Render + Sized {
     fn has_open_layers(&self, _cx: &App) -> bool {
         true
     }
+
+    /// The content area of the frame this plugin draws around the window, if
+    /// it draws one, with the frame's corner radii.
+    ///
+    /// A modal scrim covers this area instead of the whole window, so it
+    /// leaves out a client-drawn frame's shadow ring and border. Read through
+    /// [`window_frame`](crate::window_frame), which falls back to the whole
+    /// viewport when no plugin draws a frame.
+    fn window_frame(&self, _window: &Window, _cx: &App) -> Option<WindowFrame> {
+        None
+    }
 }
 
 type PluginFactory = Rc<dyn Fn(&mut Window, &mut Context<Root>) -> Plugin>;
@@ -119,6 +130,7 @@ type Prepare = Rc<dyn Fn(&mut Window, &mut App)>;
 type SurfaceStyle = Rc<dyn Fn(&mut Stateful<Div>, &mut Window, &mut App)>;
 type Decorate = Rc<dyn Fn(AnyElement, &Root, &mut Window, &mut App) -> AnyElement>;
 type HasOpenLayers = Rc<dyn Fn(&App) -> bool>;
+type FrameOf = Rc<dyn Fn(&Window, &App) -> Option<WindowFrame>>;
 #[derive(Default)]
 struct PluginRegistry(Vec<(TypeId, PluginFactory)>);
 impl Global for PluginRegistry {}
@@ -128,6 +140,7 @@ struct Plugin {
     style: SurfaceStyle,
     decorate: Decorate,
     has_open_layers: HasOpenLayers,
+    window_frame: FrameOf,
 }
 
 /// The window's content and overlay host, independent of any styled component library.
@@ -169,6 +182,7 @@ impl Root {
             let style = entity.clone();
             let decorate = entity.clone();
             let has_open_layers = entity.clone();
+            let window_frame = entity.clone();
             Plugin {
                 view: entity.into(),
                 prepare: Rc::new(move |window, cx| {
@@ -183,6 +197,9 @@ impl Root {
                     })
                 }),
                 has_open_layers: Rc::new(move |cx| has_open_layers.read(cx).has_open_layers(cx)),
+                window_frame: Rc::new(move |window, cx| {
+                    window_frame.read(cx).window_frame(window, cx)
+                }),
             }
         });
         let plugins = &mut cx.global_mut::<PluginRegistry>().0;
@@ -245,6 +262,14 @@ impl Root {
         self.plugins
             .iter()
             .find_map(|entry| entry.view.clone().downcast::<V>().ok())
+    }
+
+    /// The frame the first plugin that draws one reports. See
+    /// [`RootPlugin::window_frame`].
+    pub(crate) fn window_frame(&self, window: &Window, cx: &App) -> Option<WindowFrame> {
+        self.plugins
+            .iter()
+            .find_map(|plugin| (plugin.window_frame)(window, cx))
     }
 
     pub fn read<'a>(window: &'a Window, cx: &'a App) -> &'a Self {

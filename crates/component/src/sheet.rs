@@ -151,19 +151,7 @@ impl RenderOnce for Sheet {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let placement = self.placement;
         let selection_scope = self.selection_scope;
-        let frame_insets = crate::window_border::window_content_insets(window);
-        let safe_insets = crate::window_border::window_safe_insets(window);
-        let frame_insets = Edges {
-            top: frame_insets.top.max(safe_insets.top),
-            right: frame_insets.right.max(safe_insets.right),
-            bottom: frame_insets.bottom.max(safe_insets.bottom),
-            left: frame_insets.left.max(safe_insets.left),
-        };
-        let size = window.viewport_size()
-            - gpui::size(
-                frame_insets.left + frame_insets.right,
-                frame_insets.top + frame_insets.bottom,
-            );
+        let frame = gpui_base::window_frame(window, cx);
         let top = cx.theme().sheet.margin_top;
         let base_size = window.text_style().font_size;
         let rem_size = window.rem_size();
@@ -182,14 +170,18 @@ impl RenderOnce for Sheet {
         }
 
         let overlay = div()
+            .id("sheet-overlay")
+            .absolute()
+            .inset_0()
             .occlude()
-            .w(size.width)
-            .h(size.height)
+            .corner_radii(frame.corners())
+            .debug_selector(|| "sheet-overlay".to_string())
             .bg(overlay_color(self.overlay, cx));
 
         let surface = v_flex()
             .id("sheet-content")
             .test_support()
+            .debug_selector(|| "sheet-content".to_string())
             .absolute()
             .occlude()
             .bg(cx.theme().tokens.background)
@@ -270,10 +262,6 @@ impl RenderOnce for Sheet {
         let surface = surface.text_selection_scope(selection_scope);
 
         BaseSheet::new(cx)
-            .top(frame_insets.top)
-            .left(frame_insets.left)
-            .w(size.width)
-            .h(size.height)
             .focus_handle(self.focus_handle)
             .overlay_interactive(self.overlay)
             .overlay_closable(self.overlay && self.overlay_closable)
@@ -287,6 +275,61 @@ impl RenderOnce for Sheet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The overlay covers the frame's content area, not the shadow ring or the
+    /// frame border around it, also when the sheet host is placed by Base.
+    #[gpui::test]
+    fn the_overlay_covers_the_frame_content_area(cx: &mut gpui::TestAppContext) {
+        use crate::WindowExt as _;
+        use gpui::{AppContext as _, Decorations, Render, Tiling, size};
+
+        struct Probe;
+        impl Render for Probe {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div().size_full()
+            }
+        }
+
+        cx.update(crate::init);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (_, window) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|_| Probe);
+            crate::Root::new(view, window, cx)
+        });
+        window.simulate_resize(size(px(1000.), px(800.)));
+        let handle = window.update(|window, _| window.window_handle());
+        window.cx.simulate_window_decorations_change(
+            handle,
+            Decorations::Client {
+                tiling: Tiling::default(),
+            },
+        );
+        // The frame sets the platform client inset as it paints.
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        let frame = window.update(|window, _| crate::window_content_bounds(window));
+        assert!(
+            frame.size.width < window.update(|window, _| window.viewport_size()).width,
+            "the frame must leave the shadow ring out: {frame:?}"
+        );
+
+        window.update(|window, cx| window.open_sheet(cx, |sheet, _, _| sheet.title("Framed")));
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.update(|window, cx| window.draw(cx).clear(cx));
+
+        assert_eq!(
+            window.debug_bounds("sheet-overlay"),
+            Some(frame),
+            "the sheet overlay dims the frame content area"
+        );
+        let surface = window
+            .debug_bounds("sheet-content")
+            .expect("the sheet surface is painted");
+        assert!(
+            frame.contains(&surface.center()),
+            "the surface stays inside the frame: surface {surface:?}, frame {frame:?}"
+        );
+    }
 
     #[test]
     fn rtl_mirrors_left_and_right_sheets() {

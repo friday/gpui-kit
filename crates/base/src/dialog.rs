@@ -14,6 +14,7 @@ use smallvec::SmallVec;
 
 use crate::actions::{Cancel, Confirm};
 use crate::backdrop_press::{Dismiss, clear_press, hold_backdrop_press, use_backdrop_press};
+use crate::window_frame::window_frame;
 use crate::{FocusTrapElement as _, StyledExt as _};
 
 const CONTEXT: &str = "Dialog";
@@ -166,6 +167,7 @@ pub struct Dialog {
     topmost: bool,
     dismiss_below_y: Pixels,
     backdrop: Option<AnyElement>,
+    backdrop_inert: bool,
     popup: Option<AnyElement>,
     children: SmallVec<[AnyElement; 2]>,
     on_ok: Decision,
@@ -469,6 +471,7 @@ impl Dialog {
             topmost: true,
             dismiss_below_y: px(0.),
             backdrop: None,
+            backdrop_inert: false,
             popup: None,
             children: SmallVec::new(),
             on_ok: Rc::new(|_, _, _| true),
@@ -505,6 +508,15 @@ impl Dialog {
 
     pub fn backdrop(mut self, element: impl IntoElement) -> Self {
         self.backdrop = Some(element.into_any_element());
+        self
+    }
+
+    /// Keeps the backdrop painted but inert.
+    ///
+    /// A dialog finishing its exit still dims the window, yet must not take
+    /// the presses that already belong to what is usable again beneath it.
+    pub fn backdrop_inert(mut self, value: bool) -> Self {
+        self.backdrop_inert = value;
         self
     }
     pub fn popup(mut self, element: impl IntoElement) -> Self {
@@ -592,7 +604,9 @@ impl RenderOnce for Dialog {
         let confirm_change = self.on_open_change.clone();
         let backdrop_change = self.on_open_change.clone();
         let backdrop_press = use_backdrop_press(("dialog-backdrop-press", self.layer), window, cx);
-        let viewport = window.viewport_size();
+        let backdrop_inert = self.backdrop_inert;
+        let frame = window_frame(window, cx);
+        let frame_bounds = frame.bounds();
 
         deferred(
             anchored().position(point(px(0.), px(0.))).child(
@@ -600,10 +614,10 @@ impl RenderOnce for Dialog {
                     .id(("dialog-host", self.layer))
                     .test_support()
                     .absolute()
-                    .top_0()
-                    .left_0()
-                    .w(viewport.width)
-                    .h(viewport.height)
+                    .top(frame_bounds.top())
+                    .left(frame_bounds.left())
+                    .w(frame_bounds.size.width)
+                    .h(frame_bounds.size.height)
                     // A popup in normal flow lands centered; `refine_style`
                     // below lets the caller lay the host out differently.
                     .flex()
@@ -682,17 +696,22 @@ impl RenderOnce for Dialog {
                                 )
                             })
                         });
-                        this.child(
-                            hold_backdrop_press(
-                                // The backdrop covers the host, so a caller's
-                                // `absolute()` surface has a box to fill.
-                                div().absolute().inset_0(),
-                                backdrop_press.clone(),
-                                dismiss_below_y,
-                                dismiss,
+                        let wrapper = div().absolute().inset_0();
+                        if backdrop_inert {
+                            this.child(wrapper.child(backdrop))
+                        } else {
+                            this.child(
+                                hold_backdrop_press(
+                                    // The backdrop covers the host, so a caller's
+                                    // `absolute()` surface has a box to fill.
+                                    wrapper,
+                                    backdrop_press.clone(),
+                                    dismiss_below_y,
+                                    dismiss,
+                                )
+                                .child(backdrop),
                             )
-                            .child(backdrop),
-                        )
+                        }
                     })
                     .children(self.popup)
                     .children(self.children)
@@ -919,6 +938,87 @@ mod tests {
             bounds.get().size,
             viewport,
             "a zero-sized backdrop paints no overlay behind the dialog"
+        );
+    }
+
+    /// The backdrop covers the frame a root plugin draws, which a
+    /// client-drawn window sets to its content area.
+    #[gpui::test]
+    fn the_backdrop_fills_the_frame_a_root_plugin_draws(cx: &mut gpui::TestAppContext) {
+        use gpui::{AppContext as _, Bounds, Corners, canvas, point, size};
+        use std::cell::Cell;
+
+        const FRAME: Bounds<Pixels> = Bounds {
+            origin: point(px(12.), px(8.)),
+            size: size(px(300.), px(200.)),
+        };
+
+        struct Harness {
+            focus: FocusHandle,
+            bounds: Rc<Cell<Bounds<Pixels>>>,
+        }
+        impl Render for Harness {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let bounds = self.bounds.clone();
+                Dialog::new(cx)
+                    .open(true)
+                    .focus_handle(self.focus.clone())
+                    .backdrop(
+                        canvas(
+                            move |bounds_of_backdrop, _, _| bounds.set(bounds_of_backdrop),
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
+                    .popup(div().size(px(100.)))
+            }
+        }
+
+        struct Frame;
+        impl Render for Frame {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                gpui::Empty
+            }
+        }
+        impl crate::RootPlugin for Frame {
+            fn window_frame(&self, _: &Window, _: &App) -> Option<crate::WindowFrame> {
+                Some(crate::WindowFrame::new(FRAME, Corners::default()))
+            }
+        }
+
+        fn backdrop_bounds(cx: &mut gpui::TestAppContext) -> (Bounds<Pixels>, gpui::Size<Pixels>) {
+            let bounds = Rc::new(Cell::new(Bounds::default()));
+            let (_, cx) = cx.add_window_view({
+                let bounds = bounds.clone();
+                move |window, cx| {
+                    let harness = cx.new(|cx| Harness {
+                        focus: cx.focus_handle(),
+                        bounds,
+                    });
+                    crate::Root::new(harness, window, cx)
+                }
+            });
+            let viewport = cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.viewport_size()
+            });
+            (bounds.get(), viewport)
+        }
+
+        cx.update(crate::init);
+        let (bounds, viewport) = backdrop_bounds(cx);
+        assert_eq!(
+            bounds,
+            Bounds::new(point(px(0.), px(0.)), viewport),
+            "with no plugin drawing a frame the backdrop covers the whole window"
+        );
+
+        cx.update(|cx| crate::Root::register_plugin(cx, |_, _| Frame));
+        let (bounds, _) = backdrop_bounds(cx);
+        assert_eq!(
+            bounds, FRAME,
+            "the backdrop covers the frame's content area"
         );
     }
 

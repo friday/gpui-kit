@@ -916,6 +916,14 @@ impl gpui_base::RootPlugin for WindowState {
             || !self.active_dialogs.is_empty()
             || !self.notification.read(cx).notifications().is_empty()
     }
+
+    /// The frame [`window_border`] draws in [`Self::decorate`].
+    fn window_frame(&self, window: &Window, cx: &App) -> Option<gpui_base::WindowFrame> {
+        Some(gpui_base::WindowFrame::new(
+            window_border::window_content_bounds(window),
+            window_border::window_corner_radii(window, cx),
+        ))
+    }
 }
 
 impl Render for WindowState {

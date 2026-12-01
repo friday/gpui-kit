@@ -283,6 +283,9 @@ impl BaseDialogRoot {
     fn backdrop(self, element: impl IntoElement) -> Self {
         map_base_root!(self, backdrop(element))
     }
+    fn backdrop_inert(self, value: bool) -> Self {
+        map_base_root!(self, backdrop_inert(value))
+    }
     fn popup(self, element: impl IntoElement) -> Self {
         map_base_root!(self, popup(element))
     }
@@ -700,12 +703,9 @@ impl RenderOnce for Dialog {
         let on_ok = self.button_props.ok_handler();
         let on_cancel = self.button_props.cancel_handler();
 
-        let window_paddings = crate::window_border::window_paddings(window);
-        let view_size = window.viewport_size()
-            - gpui::size(
-                window_paddings.left + window_paddings.right,
-                window_paddings.top + window_paddings.bottom,
-            );
+        let frame = gpui_base::window_frame(window, cx);
+        let frame_bounds = frame.bounds();
+        let view_size = frame_bounds.size;
         // The dialog keeps this much of the viewport clear around its edges,
         // so a small window shrinks the surface instead of letting it run off
         // the window. A dialog that fits keeps `margin_top` (a tenth of the
@@ -726,7 +726,6 @@ impl RenderOnce for Dialog {
         let visibility = self
             .motion
             .map_or(1.0, |motion| motion.visibility.clamp(0., 1.));
-        let fade_overlay = closing && self.props.overlay_visible;
         let travel = motion.distance_short.to_pixels(window.rem_size());
         let width = self
             .props
@@ -761,7 +760,7 @@ impl RenderOnce for Dialog {
         let is_topmost = !closing && topmost == Some(layer_ix);
 
         anchored()
-            .position(point(window_paddings.left, window_paddings.top))
+            .position(frame_bounds.origin)
             .snap_to_window()
             .child(
                 div()
@@ -772,33 +771,37 @@ impl RenderOnce for Dialog {
                     .when(!closing, |this| this.occlude())
                     .w(view_size.width)
                     .h(view_size.height)
-                    .when(fade_overlay, |this| {
-                        this.child(div().absolute().inset_0().bg(overlay_color(true, cx)))
-                    })
                     .child(
                         self.base
                             .take()
                             .expect("Dialog base host is always present")
                             .layer(self.id, is_topmost)
-                            // Base anchors the host to the whole viewport, which includes the
-                            // client-decoration shadow inset; keep it and its backdrop inside
-                            // the visible window frame.
-                            .top(window_paddings.top)
-                            .left(window_paddings.left)
-                            .w(view_size.width)
-                            .h(view_size.height)
                             .focus_handle(self.focus_handle.clone())
                             .accessibility_label(self.accessible_title.clone())
                             .accessibility_description(self.accessible_description.clone())
                             .close_on_escape(self.props.keyboard && !closing)
                             .close_on_backdrop_press(self.props.overlay_closable && !closing)
                             .dismiss_below_y(TITLE_BAR_HEIGHT)
-                            .when(self.props.overlay && !closing, |this| {
+                            .backdrop_inert(closing)
+                            .when(self.props.overlay, |this| {
                                 this.backdrop(
                                     div()
                                         .absolute()
                                         .size_full()
-                                        .window_control_area(WindowControlArea::Drag)
+                                        .debug_selector(|| "dialog-backdrop".to_string())
+                                        .corner_radii(frame.corners())
+                                        // The backdrop is the last thing to go, so the
+                                        // window dims evenly as the surface leaves.
+                                        // While it goes it is inert, so it is no
+                                        // window caption on Windows either.
+                                        .map(|backdrop| {
+                                            if closing {
+                                                backdrop.opacity(visibility)
+                                            } else {
+                                                backdrop
+                                                    .window_control_area(WindowControlArea::Drag)
+                                            }
+                                        })
                                         .when(self.props.overlay_visible, |overlay| {
                                             overlay.bg(overlay_color(true, cx))
                                         }),
@@ -824,7 +827,7 @@ impl RenderOnce for Dialog {
                             .popup(
                                 gpui_base::Positioner::corner(
                                     anchor,
-                                    point(window_paddings.left + x, window_paddings.top + y),
+                                    point(frame_bounds.origin.x + x, frame_bounds.origin.y + y),
                                 )
                                 .margin(margin)
                                 .child(
@@ -965,7 +968,7 @@ impl RenderOnce for Dialog {
                                                 let mut surface = EntranceSurface::new(
                                                     surface.into_any_element(),
                                                     travel,
-                                                    window_paddings.top + margin,
+                                                    frame_bounds.top() + margin,
                                                 );
                                                 surface.progress = visibility;
                                                 surface.into_any_element()
@@ -978,8 +981,8 @@ impl RenderOnce for Dialog {
                                     entrance == DialogEntrance::SlideDown,
                                     |positioner| {
                                         positioner.position(point(
-                                            window_paddings.left + x,
-                                            window_paddings.top + y * visibility,
+                                            frame_bounds.origin.x + x,
+                                            frame_bounds.origin.y + y * visibility,
                                         ))
                                     },
                                 ),
@@ -1150,6 +1153,47 @@ pub(crate) mod tests {
             .unwrap_or_else(|| panic!("dialog layer {layer_ix} was not painted"))
     }
 
+    /// Under a client-drawn frame the backdrop covers the frame's content
+    /// area, not the shadow ring or the border around it. The closing dialog
+    /// keeps that same backdrop, inert, until it unmounts.
+    #[gpui::test]
+    fn the_backdrop_stays_inside_the_frame_through_the_close(cx: &mut TestAppContext) {
+        use gpui::{Decorations, Tiling};
+
+        let cx = window(cx, size(px(1000.), px(800.)));
+        cx.update(|_, cx| cx.set_reduce_motion(false));
+        let handle = cx.update(|window, _| window.window_handle());
+        cx.cx.simulate_window_decorations_change(
+            handle,
+            Decorations::Client {
+                tiling: Tiling::default(),
+            },
+        );
+        // The frame sets the platform client inset as it paints.
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let content = cx.update(|window, _| crate::window_content_bounds(window));
+        assert!(
+            content.size.width < cx.update(|window, _| window.viewport_size()).width,
+            "the frame must leave the shadow ring out: {content:?}"
+        );
+
+        open(cx, |dialog, _, _| dialog.title("Framed").child("body"));
+        assert_eq!(
+            cx.debug_bounds("dialog-backdrop"),
+            Some(content),
+            "the open backdrop dims the frame content area"
+        );
+
+        cx.background_executor.advance_clock(*ANIMATION_DURATION);
+        frame(cx);
+        cx.update(|window, cx| window.close_dialog(cx));
+        frame(cx);
+        assert_eq!(
+            cx.debug_bounds("dialog-backdrop"),
+            Some(content),
+            "the closing dialog keeps the backdrop it dimmed with"
+        );
+    }
     /// The clamp must not touch a dialog that already fits: the default width
     /// and the tenth-of-the-viewport top offset are the documented contract.
     #[gpui::test]
