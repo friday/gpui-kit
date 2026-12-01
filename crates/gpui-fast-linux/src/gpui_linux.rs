@@ -3,4 +3,4 @@
 mod fast;
 mod linux;
 
-pub use linux::{current_platform, linux_platform};
+pub use linux::{activate_next_window_with_token, current_platform, linux_platform};
