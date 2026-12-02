@@ -74,6 +74,7 @@ fn measured_wrap_boundaries(
         0
     };
     let indent_width = measure(&text[..indent]);
+    let continued_width = width - indent_width;
     let ends: Vec<usize> = text
         .grapheme_indices(true)
         .map(|(ix, grapheme)| ix + grapheme.len())
@@ -82,6 +83,7 @@ fn measured_wrap_boundaries(
         .map(|(ix, _)| ix)
         .filter(|ix| ends.binary_search(ix).is_ok())
         .collect();
+    let lead_end = leading_whitespace_end(text);
     let mut result = Vec::new();
     let mut first = 0;
     let mut start = 0;
@@ -117,12 +119,20 @@ fn measured_wrap_boundaries(
         if hang_end == text.len() {
             break;
         }
-        let candidate = opportunities.partition_point(|&ix| ix <= hang_end);
-        let end = candidate
-            .checked_sub(1)
-            .map(|ix| opportunities[ix])
-            .filter(|&ix| ix > start && (start != 0 || ix > indent))
-            .unwrap_or(fitting_end);
+        let past = start.max(lead_end);
+        let space = opportunities[..opportunities.partition_point(|&ix| ix <= hang_end)]
+            .last()
+            .copied()
+            .filter(|&ix| ix > past);
+        let end = match space {
+            Some(ix)
+                if measure(&text[ix..word_end(text, &opportunities, ix)])
+                    <= continued_width + FIT_SLACK =>
+            {
+                ix
+            }
+            space => break_inside_word(text, past, space, fitting_end),
+        };
         result.push(gpui::Boundary {
             ix: end,
             next_indent: indent as u32,
@@ -227,75 +237,75 @@ fn measured_wrap_ranges(
             .filter(|&ix| ends.contains(ix)),
     );
     let opportunities = opportunities.as_slice();
+    let lead_end = leading_whitespace_end(text);
+    let continued_width = width - indent_width;
+    // Whether a row starting at `from` holds the text up to `end`.
+    let mut fits = |from: usize, end: usize| {
+        let (available, indent) = if from == 0 {
+            (width, px(0.))
+        } else {
+            (continued_width, indent_width)
+        };
+        valid_widths.fits(measure(from..end), available, indent)
+    };
     let mut result = Vec::new();
     let mut first = 0;
     let mut start = 0;
     while first < ends.len() {
-        let available = if start == 0 {
-            width
-        } else {
-            width - indent_width
-        };
         // Probe legal word breaks first. Character-fit changes inside the same word do not
         // change the result, so they must not invalidate a cached line during a divider drag.
-        // Bound word probes before shaping: a single word can span the entire remaining line.
-        // Beyond this local window, use the original exponential grapheme search instead.
-        const MAX_WORD_PROBE_GRAPHEMES: usize = 256;
         let word_probe_end = if first + MAX_WORD_PROBE_GRAPHEMES <= ends.len() {
             ends.get(first + MAX_WORD_PROBE_GRAPHEMES - 1)
         } else {
             text.len()
         };
-        let mut fits = |end: usize, limit: Option<usize>| {
-            if limit.is_some_and(|limit| end > limit) {
-                return None;
+        let mut probe = |end: usize| (end <= word_probe_end).then(|| fits(start, end));
+        let past = start.max(lead_end);
+        let words = &opportunities[opportunities.partition_point(|&ix| ix <= past)..];
+        let word_count = fitting_count(words.len(), |ix| probe(words[ix])).map(|count| {
+            // The next word still ends the row when it fits without the
+            // spaces after it, which hang past the edge, and so does every
+            // break after it that only more spaces stand before.
+            let Some(&next) = words.get(count) else {
+                return count;
+            };
+            let trimmed = hanging_end(text, start, next);
+            if trimmed == next || probe(trimmed) != Some(true) {
+                return count;
             }
-            Some(valid_widths.fits(
-                measure(start..end),
-                available,
-                if start == 0 { px(0.) } else { indent_width },
-            ))
-        };
-        let first_word =
-            opportunities.partition_point(|&ix| ix <= start || (start == 0 && ix <= indent));
-        let words = &opportunities[first_word..];
-        let end = if let Some(word_count) =
-            fitting_count(words.len(), |ix| fits(words[ix], Some(word_probe_end))).map(|count| {
-                // The next word still ends the row when it fits without the
-                // spaces after it, which hang past the edge, and so does every
-                // break after it that only more spaces stand before.
-                let Some(&next) = words.get(count) else {
-                    return count;
-                };
-                let trimmed = hanging_end(text, start, next);
-                if trimmed == next || fits(trimmed, Some(word_probe_end)) != Some(true) {
-                    return count;
-                }
-                count
-                    + 1
-                    + words[count + 1..]
-                        .iter()
-                        .take_while(|&&word| hanging_end(text, start, word) == trimmed)
-                        .count()
-            })
+            count
+                + 1
+                + words[count + 1..]
+                    .iter()
+                    .take_while(|&&word| hanging_end(text, start, word) == trimmed)
+                    .count()
+        });
+        // A row breaks before a word only where a row of its own holds the
+        // word. The check is recorded, so a width-only reflow keeps this row
+        // only while that still holds (or not).
+        let end = if let Some(word_count) = word_count
             && word_count > 0
+            && holds_word(text, ends, opportunities, words[word_count - 1], &mut fits)
         {
             words[word_count - 1]
         } else {
-            // An oversized word retains the original complete-grapheme fallback. At least one
-            // grapheme is consumed even when it is wider than the available viewport.
-            let count =
-                fitting_count(ends.len() - first, |ix| fits(ends.get(first + ix), None)).unwrap();
+            // A word that a row of its own could not hold breaks on the row
+            // it starts on, as `break_inside_word` says. At least one
+            // grapheme is consumed even when it is wider than the available
+            // viewport.
+            let count = fitting_count(ends.len() - first, |ix| {
+                Some(fits(start, ends.get(first + ix)))
+            })
+            .unwrap();
             let fitting_end = ends.get(first + count.max(1) - 1);
             if fitting_end == text.len() {
                 break;
             }
             let hang_end = hang_past(text, start, fitting_end);
-            let word_count = words.partition_point(|&ix| ix <= hang_end);
-            word_count
-                .checked_sub(1)
-                .map(|ix| words[ix])
-                .unwrap_or(fitting_end)
+            match words[..words.partition_point(|&ix| ix <= hang_end)].last() {
+                Some(&ix) if holds_word(text, ends, opportunities, ix, &mut fits) => ix,
+                space => break_inside_word(text, past, space.copied(), fitting_end),
+            }
         };
         if end == text.len() {
             break;
@@ -312,6 +322,11 @@ fn measured_wrap_ranges(
         valid_widths,
     }
 }
+
+/// How many graphemes a word probe measures at most. A single word can span the
+/// entire remaining line, so beyond this local window [`measured_wrap`] uses the
+/// original exponential grapheme search instead.
+const MAX_WORD_PROBE_GRAPHEMES: usize = 256;
 
 /// The characters that hang past the edge at the end of a row.
 const HANGING: [char; 2] = [' ', '\t'];
@@ -339,6 +354,87 @@ fn hang_past(text: &str, start: usize, fitting_end: usize) -> usize {
         return fitting_end;
     }
     text.len() - text[fitting_end..].trim_start_matches(HANGING).len()
+}
+
+/// The end of the line's leading whitespace, which is never a row of its own.
+fn leading_whitespace_end(text: &str) -> usize {
+    text.len() - text.trim_start_matches(HANGING).len()
+}
+
+/// The end of the word starting at the break opportunity `ix`, without the
+/// spaces that hang after it.
+fn word_end(text: &str, opportunities: &[usize], ix: usize) -> usize {
+    let next = opportunities[opportunities.partition_point(|&o| o <= ix)..]
+        .first()
+        .copied()
+        .unwrap_or(text.len());
+    ix + text[ix..next].trim_end_matches(HANGING).len()
+}
+
+/// Whether a row of its own holds the word starting at the break opportunity
+/// `ix`, as `fits(from, end)` says of a row from `from` up to `end`.
+///
+/// A word can span the rest of a long line, so it is measured in prefixes
+/// that double from [`MAX_WORD_PROBE_GRAPHEMES`] graphemes, as widths grow
+/// with every grapheme: once a prefix does not fit, the word does not either.
+fn holds_word(
+    text: &str,
+    ends: GraphemeEnds<'_>,
+    opportunities: &[usize],
+    ix: usize,
+    mut fits: impl FnMut(usize, usize) -> bool,
+) -> bool {
+    let last = word_end(text, opportunities, ix);
+    let first = ends.count_through(ix);
+    let mut graphemes = MAX_WORD_PROBE_GRAPHEMES;
+    loop {
+        let end = if first + graphemes <= ends.len() {
+            ends.get(first + graphemes - 1).min(last)
+        } else {
+            last
+        };
+        if !fits(ix, end) {
+            return false;
+        }
+        if end == last {
+            return true;
+        }
+        graphemes *= 2;
+    }
+}
+
+/// ASCII punctuation a long run of code may break after.
+const BREAK_AFTER: &[u8] = b"_([{)]}.,:;=/-<>&|+*?!\\";
+
+/// ASCII punctuation a row never starts with, so a closing mark or a
+/// separator stays with what it closes or follows.
+const NEVER_STARTS: &[u8] = b")]},;.:?>=";
+
+/// Where the row from `past` breaks when the word after its last break
+/// opportunity `space`, if any, is too long for a row of its own: inside that
+/// word, so it is not moved down only to be broken there.
+///
+/// Unicode sees no break inside a run like `danger_item(discard_label(`, so
+/// the run breaks after its last punctuation that fits by `fitting_end`,
+/// unless what follows is a space, a closing mark or the same mark again, as
+/// in `::`, `&&` or `//`. An apostrophe is not among them, so a word like
+/// "don't" holds together. A run with none breaks at `fitting_end`, the last
+/// grapheme that fits.
+fn break_inside_word(text: &str, past: usize, space: Option<usize>, fitting_end: usize) -> usize {
+    let after = past.max(space.unwrap_or(0));
+    let bytes = text.as_bytes();
+    (after + 1..=fitting_end)
+        .rev()
+        .find(|&ix| {
+            let (before, next) = (bytes[ix - 1], bytes[ix]);
+            BREAK_AFTER.contains(&before)
+                && next.is_ascii_graphic()
+                && next != before
+                && !NEVER_STARTS.contains(&next)
+        })
+        // Spaces that hang past the edge can put the space's break after the
+        // last grapheme that fits.
+        .unwrap_or(fitting_end.max(space.unwrap_or(0)))
 }
 
 /// How many leading candidates fit, by exponential then binary search over `fits(index)`.
@@ -2102,7 +2198,8 @@ mod tests {
         assert_eq!(wrap("hello world", 8., WrappingIndent::None), vec![6]);
         assert_eq!(wrap("a👩‍💻b", 2., WrappingIndent::None), vec!["a👩‍💻".len()]);
         assert_eq!(wrap("  abcdefgh", 5., WrappingIndent::Same), vec![5, 8]);
-        assert_eq!(wrap("  abcdefgh", 5., WrappingIndent::None), vec![2, 7]);
+        // The indentation is never a row of its own.
+        assert_eq!(wrap("  abcdefgh", 5., WrappingIndent::None), vec![5]);
         assert!(wrap("", 0., WrappingIndent::None).is_empty());
         assert_eq!(wrap("abc", 0., WrappingIndent::None), vec![1, 2]);
         // Closing punctuation stays with the preceding Chinese character.
@@ -2135,6 +2232,39 @@ mod tests {
         assert!(wrap("0123456789   ").is_empty());
         // Eleven tenths genuinely overflow the width.
         assert_eq!(wrap("01234567890"), vec![10]);
+    }
+
+    #[test]
+    fn measured_wrap_breaks_a_long_run_of_code_where_it_starts() {
+        let measure = |s: &str| px(s.graphemes(true).count() as f32);
+        let cases: &[(&str, f32, &[usize])] = &[
+            // A call wider than a row starts on the indented row, not under
+            // it, and breaks after an underscore or a bracket.
+            ("    danger_item(discard_label(x)),", 12., &[11, 16, 24]),
+            // A name no row could hold is not moved off the keyword before it.
+            ("    fn the_long_name() {", 12., &[11, 23]),
+            // A word that fits a row of its own still moves down whole.
+            ("foo(bar) baz_qux", 12., &[9]),
+            // Inside a word of prose, an apostrophe is not a place to break.
+            ("aaaa'bbbbbbbbbb", 6., &[6, 12]),
+            // Doubled punctuation and closing marks stay together.
+            ("a_b&&cc", 4., &[2, 5]),
+            ("aaa(b)).c", 6., &[4]),
+        ];
+        for &(text, width, expected) in cases {
+            let wrap = measured_wrap(
+                text,
+                px(width),
+                WrappingIndent::None,
+                &mut WrapScratch::default(),
+                measure,
+            );
+            let oracle = measured_wrap_boundaries(text, px(width), WrappingIndent::None, measure);
+            for boundaries in [wrap.boundaries, oracle] {
+                let ixs: Vec<usize> = boundaries.into_iter().map(|b| b.ix).collect();
+                assert_eq!(ixs, expected, "{text:?} at {width}");
+            }
+        }
     }
 
     #[test]
