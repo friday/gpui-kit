@@ -2655,14 +2655,18 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                 // Only `finger` promises an `axis_stop`, so only its deltas
                 // begin a gesture a consumer can see the end of. A
                 // `continuous` sequence may never end, and one told it began
-                // would keep the travel a swipe left over.
+                // would keep the travel a swipe left over. A frame's second
+                // axis is part of the same event, so it keeps the phase its
+                // first one set.
                 state.touch_phase = if state.axis_source != AxisSource::Finger {
                     TouchPhase::Moved
-                } else if state.scroll_gesture_active {
-                    TouchPhase::Moved
-                } else {
+                } else if !state.scroll_gesture_active {
                     state.scroll_gesture_active = true;
                     TouchPhase::Started
+                } else if state.continuous_scroll_delta.is_some() {
+                    state.touch_phase
+                } else {
+                    TouchPhase::Moved
                 };
                 let scroll_delta = state
                     .continuous_scroll_delta
