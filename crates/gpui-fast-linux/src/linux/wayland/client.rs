@@ -397,6 +397,11 @@ pub(crate) struct WaylandClientState {
     pub modifiers: Modifiers,
     pub capslock: Capslock,
     axis_source: AxisSource,
+    /// The phase the next continuous scroll delta carries. A trackpad's
+    /// gesture begins at its first delta after `axis_stop`, and ends there,
+    /// so a consumer can drop what the last swipe did not spend.
+    touch_phase: TouchPhase,
+    scroll_gesture_active: bool,
     pub mouse_location: Option<Point<Pixels>>,
     continuous_scroll_delta: Option<Point<Pixels>>,
     discrete_scroll_delta: Option<Point<f32>>,
@@ -1123,6 +1128,8 @@ impl WaylandConnection {
             capslock: Capslock { on: false },
             scroll_event_received: false,
             axis_source: AxisSource::Wheel,
+            touch_phase: TouchPhase::Started,
+            scroll_gesture_active: false,
             mouse_location: None,
             continuous_scroll_delta: None,
             discrete_scroll_delta: None,
@@ -2653,6 +2660,12 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                     _ => 1.0,
                 };
                 state.scroll_event_received = true;
+                state.touch_phase = if state.scroll_gesture_active {
+                    TouchPhase::Moved
+                } else {
+                    state.scroll_gesture_active = true;
+                    TouchPhase::Started
+                };
                 let scroll_delta = state
                     .continuous_scroll_delta
                     .get_or_insert(point(px(0.0), px(0.0)));
@@ -2722,9 +2735,21 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                     _ => unreachable!(),
                 }
             }
+            wl_pointer::Event::AxisStop { .. } => {
+                // A wheel's notch is whole already, so half a step cannot be
+                // left over. A trackpad's continuous axis can leave some.
+                if state.scroll_gesture_active {
+                    state.scroll_gesture_active = false;
+                    if state.axis_source != AxisSource::Wheel {
+                        state.scroll_event_received = true;
+                        state.touch_phase = TouchPhase::Ended;
+                    }
+                }
+            }
             wl_pointer::Event::Frame => {
                 if state.scroll_event_received {
                     state.scroll_event_received = false;
+                    let phase = state.touch_phase;
                     let continuous = state.continuous_scroll_delta.take();
                     let discrete = state.discrete_scroll_delta.take();
                     if let Some(continuous) = continuous {
@@ -2733,7 +2758,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                                 position: state.mouse_location.unwrap(),
                                 delta: ScrollDelta::Pixels(continuous),
                                 modifiers: state.modifiers,
-                                touch_phase: TouchPhase::Moved,
+                                touch_phase: phase,
                                 source: ScrollSource::Pointer,
                             });
                             drop(state);
@@ -2747,6 +2772,21 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                             delta: ScrollDelta::Lines(discrete),
                             modifiers: state.modifiers,
                             touch_phase: TouchPhase::Moved,
+                            source: ScrollSource::Pointer,
+                        });
+                        drop(state);
+                        window.handle_input(input);
+                    } else if phase == TouchPhase::Ended
+                        && let Some(window) = state.mouse_focused_window.clone()
+                    {
+                        // The last frame of a gesture can carry no delta of
+                        // its own, but its end still tells a consumer to drop
+                        // the travel left over.
+                        let input = PlatformInput::Scroll(ScrollEvent {
+                            position: state.mouse_location.unwrap(),
+                            delta: ScrollDelta::Pixels(point(px(0.0), px(0.0))),
+                            modifiers: state.modifiers,
+                            touch_phase: phase,
                             source: ScrollSource::Pointer,
                         });
                         drop(state);
