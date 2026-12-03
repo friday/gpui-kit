@@ -395,9 +395,10 @@ pub(crate) struct WaylandClientState {
     pub modifiers: Modifiers,
     pub capslock: Capslock,
     axis_source: AxisSource,
-    /// The phase the next continuous scroll delta carries. A trackpad's
+    /// The phase the next continuous scroll delta carries. A finger's
     /// gesture begins at its first delta after `axis_stop`, and ends there,
-    /// so a consumer can drop what the last swipe did not spend.
+    /// so a consumer can drop what the last swipe did not spend. Another
+    /// source promises no stop, so its deltas carry no bound.
     touch_phase: TouchPhase,
     scroll_gesture_active: bool,
     pub mouse_location: Option<Point<Pixels>>,
@@ -2467,6 +2468,10 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                     state.mouse_location = None;
                     state.button_pressed = None;
                     state.cursor_hidden_window = None;
+                    // A compositor owes no `axis_stop` once the pointer has
+                    // left, so the gesture ends here. The next swipe over the
+                    // surface would otherwise look like the middle of it.
+                    state.scroll_gesture_active = false;
 
                     drop(state);
                     focused_window.handle_input(input);
@@ -2647,7 +2652,13 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                     _ => 1.0,
                 };
                 state.scroll_event_received = true;
-                state.touch_phase = if state.scroll_gesture_active {
+                // Only `finger` promises an `axis_stop`, so only its deltas
+                // begin a gesture a consumer can see the end of. A
+                // `continuous` sequence may never end, and one told it began
+                // would keep the travel a swipe left over.
+                state.touch_phase = if state.axis_source != AxisSource::Finger {
+                    TouchPhase::Moved
+                } else if state.scroll_gesture_active {
                     TouchPhase::Moved
                 } else {
                     state.scroll_gesture_active = true;
@@ -2723,11 +2734,12 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                 }
             }
             wl_pointer::Event::AxisStop { .. } => {
-                // A wheel's notch is whole already, so half a step cannot be
-                // left over. A trackpad's continuous axis can leave some.
+                // Only `finger` promises an `axis_stop`, so only its stop
+                // ends a gesture a consumer was told about. A wheel's notch is
+                // whole already, and a `continuous` sequence has no bound.
                 if state.scroll_gesture_active {
                     state.scroll_gesture_active = false;
-                    if state.axis_source != AxisSource::Wheel {
+                    if state.axis_source == AxisSource::Finger {
                         state.scroll_event_received = true;
                         state.touch_phase = TouchPhase::Ended;
                     }
