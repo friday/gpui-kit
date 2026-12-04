@@ -42,6 +42,18 @@ fn widths_past_the_table_are_left_to_the_shaper() {
 }
 
 #[test]
+fn the_table_ends_where_long_lines_drift_from_it() {
+    // cosmic-text sums positions in `f32`, so a long line lands a rounding step off the run.
+    let drifting = |text: &str| {
+        let drift = if text.len() > 1023 { 0.001 } else { 0. };
+        monospace(text) + px(drift)
+    };
+    let detected = MonospaceWidths::detect(monospace_starts, drifting).unwrap();
+    assert_eq!(detected.width(1023), Some(monospace(&"x".repeat(1023))));
+    assert_eq!(detected.width(1024), None);
+}
+
+#[test]
 fn proportional_fonts_are_rejected() {
     let advance = |c| if c == 'i' || c == 'l' { 3. } else { ADVANCE };
     let starts = starts_with(advance);

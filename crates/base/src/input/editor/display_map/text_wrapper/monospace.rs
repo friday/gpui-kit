@@ -13,8 +13,9 @@ use gpui::{App, Font, Global, Pixels, px};
 #[cfg(test)]
 mod tests;
 
-/// Characters covered by the table. A row measures little more than twice its own width, so
-/// this covers rows of up to about 2000 columns; longer prefixes are shaped instead.
+/// Most characters the table covers. A row measures little more than twice its own width, so
+/// this covers rows of up to about 2000 columns; longer prefixes are shaped instead. A font
+/// whose long lines drift from the table gets a shorter one, see [`MonospaceWidths::detect`].
 pub(super) const TABLE_CHARS: usize = 4096;
 
 /// Sequences that ligatures or contextual alternates commonly reshape in programming fonts.
@@ -47,7 +48,7 @@ impl MonospaceWidths {
         if widths.len() != TABLE_CHARS + 1 || widths[0] != px(0.) || !increasing {
             return None;
         }
-        let this = Self { widths };
+        let mut this = Self { widths };
 
         // Every character starts where the table says, so no character has its own advance.
         let printable: String = (b' '..=b'~').map(char::from).collect();
@@ -56,13 +57,24 @@ impl MonospaceWidths {
         }
 
         // A line measured on its own must be as wide as the same count inside the long run.
+        // A shaper that sums positions in `f32`, as cosmic-text does, drifts from the run by a
+        // rounding step on a long enough line, so the table ends at the longest count that
+        // still agrees, and longer text is shaped.
         let lengths = (1..=16).chain([31, 64, 100, 255, 256, 1000, 1023, TABLE_CHARS]);
-        let counted = lengths.flat_map(|len| {
-            [
-                "0".repeat(len),
-                printable.chars().cycle().take(len).collect::<String>(),
-            ]
-        });
+        let mut agreed = 0;
+        for len in lengths {
+            let zeros = "0".repeat(len);
+            let cycled: String = printable.chars().cycle().take(len).collect();
+            if [zeros, cycled]
+                .iter()
+                .any(|sample| measure(sample) != this.widths[len])
+            {
+                break;
+            }
+            agreed = len;
+        }
+        this.widths.truncate(agreed + 1);
+
         let singles = printable.chars().map(String::from);
         // Every printable character next to every other one, so a kerned pair changes a sum.
         let pairs = printable.chars().map(|first| {
@@ -72,8 +84,7 @@ impl MonospaceWidths {
                 .collect::<String>()
         });
         let ligatures = LIGATURE_SAMPLES.iter().map(|sample| sample.to_string());
-        counted
-            .chain(singles)
+        singles
             .chain(pairs)
             .chain(ligatures)
             .all(|sample| this.width(sample.len()) == Some(measure(&sample)))
@@ -104,6 +115,12 @@ impl MonospaceWidths {
     /// caller must shape instead.
     pub(super) fn width(&self, chars: usize) -> Option<Pixels> {
         self.widths.get(chars).copied()
+    }
+
+    /// The advance of one printable ASCII character, averaged over the whole table.
+    pub(super) fn advance(&self) -> f64 {
+        let chars = self.widths.len() - 1;
+        f64::from(f32::from(self.widths[chars])) / chars as f64
     }
 }
 
