@@ -8,6 +8,28 @@ use super::{
     InputBaseState, Replace, RopeExt as _, Search, movement::MoveDirection, state::ScrollPadding,
 };
 
+/// Where a step to the next or previous search match brings the match.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SearchMatchPlacement {
+    /// Just into view, with the editor's surrounding lines as margin. A match
+    /// already in view stays where it is.
+    #[default]
+    Edge,
+    /// The middle of the view, at the wrapped row that holds the match, so
+    /// the lines around it show where in the text it is. Every step centres
+    /// its match, also one already in view.
+    Middle,
+}
+
+impl SearchMatchPlacement {
+    fn padding(self) -> ScrollPadding {
+        match self {
+            Self::Edge => ScrollPadding::SurroundingLines,
+            Self::Middle => ScrollPadding::Middle,
+        }
+    }
+}
+
 /// Stateful, presentation-independent search engine used by text inputs.
 #[derive(Debug, Clone)]
 pub struct SearchMatcher {
@@ -148,6 +170,14 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.search_activation_revision
     }
 
+    /// Where [`InputBaseState::next_search_match`],
+    /// [`InputBaseState::previous_search_match`] and
+    /// [`InputBaseState::first_search_match_from`] bring the match they move
+    /// to. [`SearchMatchPlacement::Edge`] by default.
+    pub fn set_search_match_placement(&mut self, placement: SearchMatchPlacement) {
+        self.search_match_placement = placement;
+    }
+
     #[doc(hidden)]
     pub fn set_search_replace_mode(&mut self, replace_mode: bool, cx: &mut Context<Self>) {
         self.search_session.replace_mode = replace_mode && self.is_replaceable();
@@ -210,7 +240,8 @@ impl<M: InputModeKind> InputBaseState<M> {
         let range = self.search_session.matcher.next()?;
         // Match order does not describe viewport direction after a manual
         // scroll. Always allow search navigation to reveal the active match.
-        self.scroll_to_with_padding(range.end, None, ScrollPadding::SurroundingLines, cx);
+        let padding = self.search_match_placement.padding();
+        self.scroll_to_with_padding(range.end, None, padding, cx);
         Some(range)
     }
 
@@ -219,7 +250,25 @@ impl<M: InputModeKind> InputBaseState<M> {
         let range = self.search_session.matcher.next_back()?;
         // Match order does not describe viewport direction after a manual
         // scroll. Always allow search navigation to reveal the active match.
-        self.scroll_to_with_padding(range.start, None, ScrollPadding::SurroundingLines, cx);
+        let padding = self.search_match_placement.padding();
+        self.scroll_to_with_padding(range.start, None, padding, cx);
+        Some(range)
+    }
+
+    /// Move to the first match that starts at or after `offset`, or to the
+    /// first of all when none does, however many matches are between.
+    ///
+    /// Called after [`InputBaseState::set_search_query`], it starts the
+    /// search from `offset`, also for a query that was set before.
+    pub fn first_search_match_from(
+        &mut self,
+        offset: usize,
+        cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        self.sync_search_matcher();
+        let range = self.search_session.matcher.first_from(offset)?;
+        let padding = self.search_match_placement.padding();
+        self.scroll_to_with_padding(range.end, None, padding, cx);
         Some(range)
     }
 
@@ -414,6 +463,16 @@ impl SearchMatcher {
         }
     }
 
+    /// Make the first match that starts at or after `offset` the current one,
+    /// or the first of all when none does.
+    fn first_from(&mut self, offset: usize) -> Option<Range<usize>> {
+        let ix = self
+            .matched_ranges
+            .partition_point(|range| range.start < offset);
+        self.current_match_ix = if ix < self.len() { ix } else { 0 };
+        self.matched_ranges.get(self.current_match_ix).cloned()
+    }
+
     /// Preserve the current logical match while a replacement mutates text.
     fn begin_replacement(&mut self) {
         self.replacing = true;
@@ -547,6 +606,18 @@ mod tests {
         matcher.update_query("aaaaa", false);
         matcher.set_current_match_index(2);
         assert_eq!(matcher.next(), Some(5..10));
+    }
+
+    #[test]
+    fn a_search_started_from_an_offset_stands_on_the_first_match_from_there() {
+        let mut matcher = SearchMatcher::new();
+        assert_eq!(matcher.first_from(0), None);
+        matcher.update(&Rope::from("foo bar foo baz foo"));
+        matcher.update_query("foo", false);
+        for (offset, found) in [(0, 0..3), (1, 8..11), (8, 8..11), (11, 16..19), (17, 0..3)] {
+            assert_eq!(matcher.first_from(offset), Some(found.clone()));
+            assert_eq!(matcher.matched_ranges()[matcher.current().unwrap()], found);
+        }
     }
 
     #[test]
