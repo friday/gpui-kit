@@ -58,6 +58,8 @@ pub(super) const EDITOR_ELEMENT_ID: &str = "input-state";
 pub(crate) enum ScrollPadding {
     Minimal,
     SurroundingLines,
+    /// The row is centred in the view, wherever it was.
+    Middle,
 }
 
 #[derive(Action, Clone, PartialEq, Eq, Deserialize)]
@@ -504,6 +506,7 @@ pub struct InputBaseState<M: InputModeKind> {
     /// [`InputBaseState::search_activation_revision`].
     pub(super) search_activation_revision: u64,
     pub(super) searchable: bool,
+    pub(super) search_match_placement: super::SearchMatchPlacement,
     pub(super) replaceable: bool,
     pub(super) soft_wrap: bool,
     /// See [`Self::set_wrap_width_held`].
@@ -1082,6 +1085,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             search_session: super::SearchSession::default(),
             search_activation_revision: 0,
             searchable: false,
+            search_match_placement: super::SearchMatchPlacement::default(),
             replaceable: true,
             soft_wrap: true,
             wrap_width_held: false,
@@ -3466,13 +3470,18 @@ impl<M: InputModeKind> InputBaseState<M> {
             } else {
                 px(0.)
             };
-        let mut target_y_f64 = super::element::reveal_row_f64(
-            was_y_f64,
-            row_offset_y_f64,
-            line_height_f64,
-            f64::from(f32::from(bounds.size.height)),
-            f64::from(f32::from(edge_height)),
-        );
+        let viewport_height_f64 = f64::from(f32::from(bounds.size.height));
+        let mut target_y_f64 = if matches!(padding, ScrollPadding::Middle) {
+            (viewport_height_f64 / 2.0 - row_offset_y_f64 - line_height_f64 / 2.0).min(0.0)
+        } else {
+            super::element::reveal_row_f64(
+                was_y_f64,
+                row_offset_y_f64,
+                line_height_f64,
+                viewport_height_f64,
+                f64::from(f32::from(edge_height)),
+            )
+        };
 
         // Avoid necessary scroll, when it was already in the correct position.
         if direction == Some(MoveDirection::Up) {
@@ -3911,6 +3920,14 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.deferred_scroll_offset = Some(offset);
         self.deferred_scroll_y_f64 = Some(f64::from(f32::from(offset.y)));
         cx.notify();
+    }
+
+    /// The scroll offset the next layout moves the viewport to, while a
+    /// scroll waits for it, as one a step through the search matches asks
+    /// for. An owner that shares the viewport's scroll with other views reads
+    /// it to move them along.
+    pub fn queued_scroll_offset(&self) -> Option<gpui::Point<gpui::Pixels>> {
+        self.deferred_scroll_offset
     }
 
     /// Authoritative vertical scroll offset in `f64` pixels (`<= 0.0`).
@@ -8985,6 +9002,67 @@ mod tests {
                 "wrapped match must retain surrounding display rows"
             );
         });
+    }
+
+    #[gpui::test]
+    fn test_search_placed_in_the_middle_centres_the_wrapped_row_of_the_match(
+        cx: &mut TestAppContext,
+    ) {
+        let input_view = InputView::new(cx);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+        let text = format!(
+            "match\n{}\n{}match {}\n{}",
+            "line\n".repeat(80),
+            "wrapped text ".repeat(500),
+            "more text ".repeat(500),
+            "line\n".repeat(80)
+        );
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_search_match_placement(super::super::SearchMatchPlacement::Middle);
+                state.set_value(text, window, cx);
+                state.set_search_query("match", true, cx);
+            });
+        });
+        cx.run_until_parked();
+        let match_y = |cx: &mut VisualTestContext| {
+            input.read_with(cx, |state, _| {
+                let range = state.search_session.matcher.matched_ranges()[1].clone();
+                let layout = state.last_layout.as_ref().unwrap();
+                let (_, _, position) = state.line_and_position_for_offset(range.start);
+                let y = position.expect("wrapped match must be laid out").y;
+                let middle = (state.last_bounds.unwrap().size.height - layout.line_height) / 2.;
+                (y - middle).abs() / layout.line_height
+            })
+        };
+        cx.update(|_, cx| {
+            input.update(cx, |state, cx| {
+                state.next_search_match(cx).unwrap();
+            });
+        });
+        cx.run_until_parked();
+        assert!(match_y(&mut cx) <= 0.5, "the row of the match is centred");
+
+        // Another step there and back lands on a match already in view,
+        // which is centred again rather than left where it is.
+        cx.update(|_, cx| {
+            input.update(cx, |state, cx| {
+                let line_height = state.last_layout.as_ref().unwrap().line_height;
+                let y = state.scroll_offset().y + line_height * 4.;
+                state.set_scroll_offset(point(px(0.), y), cx);
+            });
+        });
+        cx.run_until_parked();
+        assert!(match_y(&mut cx) > 3.5, "the match moved off the middle");
+        cx.update(|_, cx| {
+            input.update(cx, |state, cx| {
+                state.next_search_match(cx).unwrap();
+                state.previous_search_match(cx).unwrap();
+            });
+        });
+        cx.run_until_parked();
+        assert!(match_y(&mut cx) <= 0.5, "a match in view is centred again");
     }
 
     #[gpui::test]
