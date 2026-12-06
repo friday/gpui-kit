@@ -8,6 +8,28 @@ use super::{
     InputBaseState, Replace, RopeExt as _, Search, movement::MoveDirection, state::ScrollPadding,
 };
 
+/// Where a step to the next or previous search match brings the match.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SearchMatchPlacement {
+    /// Just into view, with the editor's surrounding lines as margin. A match
+    /// already in view stays where it is.
+    #[default]
+    Edge,
+    /// The middle of the view, at the wrapped row that holds the match, so
+    /// the lines around it show where in the text it is. Every step centres
+    /// its match, also one already in view.
+    Middle,
+}
+
+impl SearchMatchPlacement {
+    fn padding(self) -> ScrollPadding {
+        match self {
+            Self::Edge => ScrollPadding::SurroundingLines,
+            Self::Middle => ScrollPadding::Middle,
+        }
+    }
+}
+
 /// Stateful, presentation-independent search engine used by text inputs.
 #[derive(Debug, Clone)]
 pub struct SearchMatcher {
@@ -148,6 +170,13 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.search_activation_revision
     }
 
+    /// Where [`InputBaseState::next_search_match`] and
+    /// [`InputBaseState::previous_search_match`] bring the match they step
+    /// to. [`SearchMatchPlacement::Edge`] by default.
+    pub fn set_search_match_placement(&mut self, placement: SearchMatchPlacement) {
+        self.search_match_placement = placement;
+    }
+
     #[doc(hidden)]
     pub fn set_search_replace_mode(&mut self, replace_mode: bool, cx: &mut Context<Self>) {
         self.search_session.replace_mode = replace_mode && self.is_replaceable();
@@ -210,7 +239,8 @@ impl<M: InputModeKind> InputBaseState<M> {
         let range = self.search_session.matcher.next()?;
         // Match order does not describe viewport direction after a manual
         // scroll. Always allow search navigation to reveal the active match.
-        self.scroll_to_with_padding(range.end, None, ScrollPadding::SurroundingLines, cx);
+        let padding = self.search_match_placement.padding();
+        self.scroll_to_with_padding(range.end, None, padding, cx);
         Some(range)
     }
 
@@ -219,7 +249,8 @@ impl<M: InputModeKind> InputBaseState<M> {
         let range = self.search_session.matcher.next_back()?;
         // Match order does not describe viewport direction after a manual
         // scroll. Always allow search navigation to reveal the active match.
-        self.scroll_to_with_padding(range.start, None, ScrollPadding::SurroundingLines, cx);
+        let padding = self.search_match_placement.padding();
+        self.scroll_to_with_padding(range.start, None, padding, cx);
         Some(range)
     }
 
