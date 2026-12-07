@@ -363,6 +363,14 @@ impl PopupMenuItem {
     }
 }
 
+/// An event emitted when the menu highlights another item, by the pointer or
+/// the keyboard, or stops highlighting one.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PopupMenuEvent {
+    /// The index of the highlighted item, or `None` when no item is.
+    Highlight(Option<usize>),
+}
+
 pub struct PopupMenu {
     pub(crate) focus_handle: FocusHandle,
     pub(crate) menu_items: Vec<PopupMenuItem>,
@@ -864,9 +872,12 @@ impl PopupMenu {
         f: impl FnOnce(Self, &mut Window, &mut Context<Self>) -> Self,
     ) {
         let mut menu = std::mem::replace(self, Self::new(cx));
+        let highlighted = menu.selected_index.take();
         menu.menu_items.clear();
-        menu.selected_index = None;
         *self = f(menu, window, cx);
+        if highlighted.is_some() {
+            cx.emit(PopupMenuEvent::Highlight(None));
+        }
         cx.notify();
     }
 
@@ -973,7 +984,7 @@ impl PopupMenu {
     ) {
         cx.stop_propagation();
         window.prevent_default();
-        self.selected_index = Some(ix);
+        self.set_highlight(Some(ix), cx);
         self.activate(event, window, cx);
     }
 
@@ -1042,9 +1053,18 @@ impl PopupMenu {
         })
     }
 
+    /// Every change of the highlight goes through here, so a caller following
+    /// [`PopupMenuEvent::Highlight`] never misses one.
+    fn set_highlight(&mut self, ix: Option<usize>, cx: &mut Context<Self>) {
+        if self.selected_index != ix {
+            self.selected_index = ix;
+            cx.emit(PopupMenuEvent::Highlight(ix));
+        }
+    }
+
     fn set_selected_index(&mut self, ix: usize, cx: &mut Context<Self>) {
         if self.selected_index != Some(ix) {
-            self.selected_index = Some(ix);
+            self.set_highlight(Some(ix), cx);
             self.scroll_handle.scroll_to_item(ix);
             cx.notify();
         }
@@ -1188,7 +1208,7 @@ impl PopupMenu {
                 if let Some(ix) = first_clickable_ix {
                     view.set_selected_index(ix, cx);
                 } else {
-                    view.selected_index = None;
+                    view.set_highlight(None, cx);
                     cx.notify();
                 }
                 view.focus_handle.focus(window, cx);
@@ -1203,7 +1223,7 @@ impl PopupMenu {
     fn _unselect_submenu(&mut self, _: &mut Window, cx: &mut Context<Self>) -> bool {
         if let Some(active_submenu) = self.active_submenu() {
             active_submenu.update(cx, |view, cx| {
-                view.selected_index = None;
+                view.set_highlight(None, cx);
                 cx.notify();
             });
             return true;
@@ -1220,7 +1240,7 @@ impl PopupMenu {
             return;
         };
 
-        self.selected_index = None;
+        self.set_highlight(None, cx);
         parent.update(cx, |view, cx| {
             view.focus_handle.focus(window, cx);
             cx.notify();
@@ -1246,7 +1266,7 @@ impl PopupMenu {
     ///
     /// The submenu is closed together with its parent, same as macOS menus.
     fn dismiss(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
-        self.selected_index = None;
+        self.set_highlight(None, cx);
         cx.emit(DismissEvent);
 
         // Focus back to the previous focused handle, unless the item's click
@@ -1421,7 +1441,7 @@ impl PopupMenu {
                     {
                         this.focus_handle.focus(window, cx);
                     }
-                    this.selected_index = Some(ix);
+                    this.set_highlight(Some(ix), cx);
                 } else if !is_submenu
                     && this.selected_index == Some(ix)
                     // A key press ends hover under a still pointer; keep the
@@ -1429,7 +1449,7 @@ impl PopupMenu {
                     && !window.last_input_was_keyboard()
                 {
                     // TODO: Better handle the submenu unselection when hover out
-                    this.selected_index = None;
+                    this.set_highlight(None, cx);
                 }
 
                 cx.notify();
@@ -1708,6 +1728,7 @@ fn separator_line<E: Styled>(element: E, cx: &App) -> E {
 
 impl FluentBuilder for PopupMenu {}
 impl EventEmitter<DismissEvent> for PopupMenu {}
+impl EventEmitter<PopupMenuEvent> for PopupMenu {}
 impl Focusable for PopupMenu {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
@@ -2414,6 +2435,57 @@ mod tests {
             menu_bounds.size.height < px(48.),
             "a long submenu label should truncate to a single line instead of wrapping (height: {:?})",
             menu_bounds.size.height
+        );
+    }
+
+    #[gpui::test]
+    fn a_menu_tells_its_caller_which_item_it_highlights(cx: &mut gpui::TestAppContext) {
+        use std::cell::RefCell;
+
+        cx.update(crate::init);
+        let item = |selector: &'static str| {
+            PopupMenuItem::element(move |_, _| {
+                div()
+                    .debug_selector(move || selector.into())
+                    .w(px(100.))
+                    .h(px(20.))
+            })
+        };
+        let (menu, cx) = cx.add_window_view(|_, cx| {
+            PopupMenu::new(cx)
+                .label("Heading")
+                .item(item("one"))
+                .item(item("two"))
+        });
+        let events = Rc::new(RefCell::new(Vec::new()));
+        cx.update(|window, cx| {
+            let events = events.clone();
+            cx.subscribe(&menu, move |_, event: &PopupMenuEvent, _| {
+                events.borrow_mut().push(*event);
+            })
+            .detach();
+            menu.focus_handle(cx).focus(window, cx);
+            window.draw(cx).clear(cx);
+        });
+
+        cx.simulate_keystrokes("down down up");
+        let two = cx.debug_bounds("two").unwrap().center();
+        cx.simulate_mouse_move(two, None, Default::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let below = two + gpui::point(px(0.), px(100.));
+        cx.simulate_mouse_move(below, None, Default::default());
+        cx.run_until_parked();
+
+        use PopupMenuEvent::Highlight;
+        assert_eq!(
+            *events.borrow(),
+            [
+                Highlight(Some(1)),
+                Highlight(Some(2)),
+                Highlight(Some(1)),
+                Highlight(Some(2)),
+                Highlight(None),
+            ]
         );
     }
 }
