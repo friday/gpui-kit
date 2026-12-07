@@ -1668,6 +1668,16 @@ pub fn keystroke_underlying_dead_key(keysym: Keysym) -> Option<String> {
         _ => None,
     }
 }
+
+/// Whether a key that breaks off a pending dead-key or compose sequence
+/// throws away what the sequence built, rather than typing it. Such a key does
+/// nothing else, as in GTK, so Escape leaves no accent and closes nothing, and
+/// Backspace erases nothing before it.
+#[cfg(any(feature = "wayland", feature = "x11"))]
+pub(super) fn drops_pending_composition(keysym: Keysym) -> bool {
+    matches!(keysym, Keysym::Escape | Keysym::BackSpace)
+}
+
 #[cfg(any(feature = "wayland", feature = "x11"))]
 pub(super) fn modifiers_from_xkb(keymap_state: &State) -> gpui::Modifiers {
     let shift = keymap_state.mod_name_is_active(xkb::MOD_NAME_SHIFT, xkb::STATE_MODS_EFFECTIVE);
@@ -1836,6 +1846,32 @@ mod tests {
             error.to_string(),
             "libxkbcommon failed to create an XKB context"
         );
+    }
+
+    #[cfg(any(feature = "wayland", feature = "x11"))]
+    #[test]
+    fn escape_and_backspace_drop_a_pending_dead_key_and_other_keys_type_it() {
+        let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+        let table = xkb::compose::Table::new_from_buffer(
+            &context,
+            "<dead_diaeresis> <a> : \"ä\"\n",
+            "C",
+            xkb::compose::FORMAT_TEXT_V1,
+            xkb::compose::COMPILE_NO_FLAGS,
+        )
+        .expect("a compose table with one dead-key sequence");
+        for (key, drops) in [
+            (Keysym::Escape, true),
+            (Keysym::BackSpace, true),
+            (Keysym::q, false),
+            (Keysym::Return, false),
+        ] {
+            let mut compose = xkb::compose::State::new(&table, xkb::compose::STATE_NO_FLAGS);
+            compose.feed(Keysym::dead_diaeresis);
+            compose.feed(key);
+            assert_eq!(compose.status(), xkb::Status::Cancelled, "{key:?}");
+            assert_eq!(drops_pending_composition(key), drops, "{key:?}");
+        }
     }
 
     #[test]
