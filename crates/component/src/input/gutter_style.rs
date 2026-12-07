@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use gpui::{
     AbsoluteLength, App, Font, Hsla, Pixels, ShapedLine, SharedString, TextRun, TextStyle, Window,
     px,
@@ -17,6 +19,7 @@ pub struct GutterStyle {
     active_line_number_color: Option<Hsla>,
     line_number_font_family: Option<SharedString>,
     line_number_font_size: Option<AbsoluteLength>,
+    line_numbers: Option<Arc<[usize]>>,
 }
 
 impl EditorLineNumberRenderer for GutterStyle {
@@ -31,6 +34,10 @@ impl EditorLineNumberRenderer for GutterStyle {
         if digit_count == 0 {
             return (px(0.), gap);
         }
+        let digit_count = match self.line_numbers.as_deref() {
+            Some(numbers) => digit_count.max(digits(numbers.iter().copied().max().unwrap_or(0))),
+            None => digit_count,
+        };
         let style = self.resolve_text_style(body_style);
         let font_size = style.font_size.to_pixels(window.rem_size());
         let font_id = window.text_system().resolve_font(&style.font());
@@ -73,6 +80,13 @@ impl EditorLineNumberRenderer for GutterStyle {
         window: &Window,
         cx: &App,
     ) -> ShapedLine {
+        let number = match self.line_numbers.as_deref() {
+            Some(numbers) => match number.checked_sub(1).and_then(|line| numbers.get(line)) {
+                Some(&given) => given,
+                None => return ShapedLine::default(),
+            },
+            None => number,
+        };
         let color = if is_active {
             self.active_line_number_color
                 .unwrap_or(cx.theme().foreground)
@@ -149,6 +163,14 @@ impl GutterStyle {
         self
     }
 
+    /// Numbers the lines with `numbers` in place of their own: the first
+    /// line shows the first number, and so on. Lines past the end show no
+    /// number. The lane widens for numbers longer than the line count needs.
+    pub fn with_line_numbers(mut self, numbers: impl Into<Arc<[usize]>>) -> Self {
+        self.line_numbers = Some(numbers.into());
+        self
+    }
+
     /// Returns the explicitly specified gap.
     pub fn gap(&self) -> Option<AbsoluteLength> {
         self.gap
@@ -174,6 +196,11 @@ impl GutterStyle {
         self.line_number_font_size
     }
 
+    /// Returns the explicitly specified line numbers.
+    pub fn line_numbers(&self) -> Option<&[usize]> {
+        self.line_numbers.as_deref()
+    }
+
     /// Applies only explicitly specified properties, including transparent colors.
     pub(crate) fn apply_overrides(&mut self, overrides: Self) {
         self.gap = overrides.gap.or(self.gap);
@@ -187,6 +214,9 @@ impl GutterStyle {
         self.line_number_font_size = overrides
             .line_number_font_size
             .or(self.line_number_font_size);
+        if let Some(numbers) = overrides.line_numbers {
+            self.line_numbers = Some(numbers);
+        }
     }
 
     pub(crate) fn resolve_gap(&self, rem_size: Pixels) -> Pixels {
@@ -204,6 +234,11 @@ impl GutterStyle {
         }
         style
     }
+}
+
+/// How many digits `number` has.
+fn digits(number: usize) -> usize {
+    number.max(1).ilog10() as usize + 1
 }
 
 #[cfg(test)]
