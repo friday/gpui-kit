@@ -14,7 +14,7 @@ pub(crate) use context_menu::{KeyboardTrigger, open_from_keyboard};
 pub use dropdown_menu::DropdownMenu;
 pub(crate) use menu_item::MenuItemElement;
 pub use menu_settings::MenuSettings;
-pub use popup_menu::{PopupMenu, PopupMenuItem};
+pub use popup_menu::{PopupMenu, PopupMenuEvent, PopupMenuItem};
 pub use trigger_focus::TriggerFocus;
 
 pub(crate) fn init(cx: &mut App) {
