@@ -32,7 +32,10 @@ use std::{
     cell::RefCell, ffi::c_void, fmt::Display, num::NonZeroU32, ptr::NonNull, rc::Rc, sync::Arc,
 };
 
-use super::{X11Display, XINPUT_ALL_DEVICE_GROUPS, XINPUT_ALL_DEVICES};
+use super::{
+    X11Display, XINPUT_ALL_DEVICE_GROUPS, XINPUT_ALL_DEVICES,
+    startup_notification::remove_message_pieces,
+};
 
 x11rb::atom_manager! {
     pub XcbAtoms: AtomsCookie {
@@ -83,6 +86,9 @@ x11rb::atom_manager! {
         _GTK_FRAME_EXTENTS,
         _GTK_EDGE_CONSTRAINTS,
         _NET_CLIENT_LIST_STACKING,
+        _NET_STARTUP_ID,
+        _NET_STARTUP_INFO_BEGIN,
+        _NET_STARTUP_INFO,
     }
 }
 
@@ -291,6 +297,8 @@ pub struct X11WindowState {
     pub handle: AnyWindowHandle,
     last_insets: [u32; 4],
     accesskit_adapter: Option<accesskit_unix::Adapter>,
+    /// The launch this window ends once it maps, see [`X11WindowStatePtr::end_launch`].
+    startup_id: Option<String>,
 }
 
 impl X11WindowState {
@@ -862,6 +870,7 @@ impl X11WindowState {
                 accesskit_adapter: None,
                 counter_id: sync_request_counter,
                 last_sync_counter: None,
+                startup_id: None,
             })
         });
 
@@ -1053,6 +1062,45 @@ impl X11Window {
 }
 
 impl X11WindowStatePtr {
+    /// Makes this window the one the desktop's launch `startup_id` opened. It ends the launch
+    /// once it maps, and names it on the window for a window manager that matches by ID.
+    pub(crate) fn adopt_launch(&self, startup_id: String) {
+        let atoms = self.state.borrow().atoms;
+        check_reply(
+            || "X11 ChangeProperty8 on _NET_STARTUP_ID failed.",
+            self.xcb.change_property8(
+                xproto::PropMode::REPLACE,
+                self.x_window,
+                atoms._NET_STARTUP_ID,
+                atoms.UTF8_STRING,
+                startup_id.as_bytes(),
+            ),
+        )
+        .log_err();
+        self.state.borrow_mut().startup_id = Some(startup_id);
+    }
+
+    /// Tells the desktop that the launch `startup_id` is done, which takes down the busy cursor
+    /// it shows until then. Any client may end a launch, and this window sends the message.
+    fn end_launch(&self, startup_id: &str) {
+        let (atoms, root) = {
+            let state = self.state.borrow();
+            (state.atoms, state.x_root_window)
+        };
+        for (index, piece) in remove_message_pieces(startup_id).into_iter().enumerate() {
+            let message_type = if index == 0 {
+                atoms._NET_STARTUP_INFO_BEGIN
+            } else {
+                atoms._NET_STARTUP_INFO
+            };
+            let message = ClientMessageEvent::new(8, self.x_window, message_type, piece);
+            self.xcb
+                .send_event(false, root, xproto::EventMask::PROPERTY_CHANGE, message)
+                .log_err();
+        }
+        xcb_flush(&self.xcb);
+    }
+
     pub fn should_close(&self) -> bool {
         let mut cb = self.callbacks.borrow_mut();
         if let Some(mut should_close) = cb.should_close.take() {
@@ -1558,6 +1606,9 @@ impl PlatformWindow for X11Window {
     }
 
     fn activate(&self) {
+        if let Some(startup_id) = crate::linux::take_next_activation_token() {
+            self.0.end_launch(&startup_id);
+        }
         let data = [1, xproto::Time::CURRENT_TIME.into(), 0, 0, 0];
         let message = xproto::ClientMessageEvent::new(
             32,
@@ -1649,6 +1700,10 @@ impl PlatformWindow for X11Window {
             || "X11 MapWindow failed.",
             self.0.xcb.map_window(self.0.x_window),
         )?;
+        let startup_id = self.0.state.borrow_mut().startup_id.take();
+        if let Some(startup_id) = startup_id {
+            self.0.end_launch(&startup_id);
+        }
         Ok(())
     }
 
