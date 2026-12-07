@@ -850,6 +850,16 @@ Line numbers are right-aligned before the folding controls. Their lane reserves
 the widest digit in the configured font for each supported
 position, with a minimum of three positions and a maximum of seven.
 
+An editor that holds part of a file can number each line as it stands in the
+whole file. `with_line_numbers` takes one number per line, in order. Lines past
+the end of the list show no number, and the lane widens for numbers longer than
+the line count needs:
+
+```rust
+// The second line stands at line 40 of the file.
+Editor::new(&editor).gutter_style(GutterStyle::default().with_line_numbers(vec![1, 40, 41]))
+```
+
 ## Sizes
 
 When an Editor shares a form with Input and Textarea, apply the same `Sizable`

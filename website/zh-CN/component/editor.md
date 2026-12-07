@@ -699,6 +699,15 @@ Component 在每帧测量行号区域并整形可见行号；Base 使用结果�
 行号在折叠控件之前右对齐。行号区域按指定字体中最宽的数字为每一位预留宽度，
 至少预留三位，最多七位。
 
+只包含文件一部分的编辑器，可以按每行在整个文件中的位置显示行号。
+`with_line_numbers` 按顺序为每一行接收一个行号。超出列表的行不显示行号；
+行号位数多于行数所需时，行号区域会随之加宽：
+
+```rust
+// 第二行位于文件的第 40 行。
+Editor::new(&editor).gutter_style(GutterStyle::default().with_line_numbers(vec![1, 40, 41]))
+```
+
 ## 尺寸
 
 Editor 与 Input、Textarea 放在同一个表单中时，可以通过 `Sizable` 设置相同的尺寸档位，

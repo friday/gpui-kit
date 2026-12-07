@@ -315,6 +315,46 @@ mod tests {
         assert_eq!(measure(cx), baseline);
     }
 
+    #[gpui::test]
+    fn given_line_numbers_replace_the_lines_own_and_widen_the_lane(cx: &mut TestAppContext) {
+        use gpui_base::input::EditorLineNumberRenderer as _;
+
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|window, cx| GutterHarness {
+            state: cx.new(|cx| EditorState::new(window, cx).default_value("one\ntwo\nthree")),
+            overrides: None,
+        });
+        let state = view.read_with(cx, |view, _| view.state.clone());
+        let text_start = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+                state
+                    .read(cx)
+                    .text_origin_offset()
+                    .expect("editor must prepaint")
+            })
+        };
+        let own = text_start(cx);
+        let numbers = GutterStyle::default().with_line_numbers(vec![1, 2_000]);
+        view.update(cx, |view, cx| {
+            view.overrides = Some(numbers.clone());
+            cx.notify();
+        });
+        // Four digits where the three lines' own numbers need three.
+        assert!(text_start(cx) > own);
+        cx.update(|window, cx| {
+            let body = window.text_style();
+            let label = |line| {
+                numbers
+                    .shape_line_number(line, false, &body, window, cx)
+                    .text
+            };
+            assert_eq!(label(2).as_ref(), "2000");
+            assert_eq!(label(3).as_ref(), "");
+        });
+    }
+
     struct Harness {
         state: Entity<EditorState>,
         /// A text size set on the editor, as `.text_sm()` would.
