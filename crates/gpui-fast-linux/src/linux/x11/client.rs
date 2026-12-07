@@ -65,8 +65,8 @@ use gpui::{
     AnyWindowHandle, Bounds, ClipboardItem, CursorStyle, FileDropEvent, FrameRequestSource,
     Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, Pixels, PlatformDisplay,
     PlatformFrameSignal, PlatformInput, PlatformKeyboardLayout, PlatformWindow, Point,
-    RequestFrameOptions, ScrollDelta, Size, TouchPhase, WindowButtonLayout, WindowParams,
-    WindowVisibility, point, px,
+    RequestFrameOptions, ScrollDelta, Size, TouchPhase, WindowButtonLayout, WindowKind,
+    WindowParams, WindowVisibility, point, px,
 };
 use gpui_wgpu::{CompositorGpuHint, GpuContext};
 
@@ -191,6 +191,8 @@ pub struct X11ClientState {
     registrations: Vec<RegistrationToken>,
     /// The environment this connection was made in, without its activation token.
     graphical_environment: GraphicalEnvironment,
+    /// The desktop's launch that started this process, until the first window it opens takes it.
+    startup_id: Option<String>,
 
     pub(crate) last_click: Instant,
     pub(crate) last_mouse_button: Option<MouseButton>,
@@ -369,10 +371,14 @@ impl X11Connection {
     ///
     /// Dropping the connection removes those sources, leaving the loop and `common` usable
     /// without X11.
+    ///
+    /// `startup_id` is the launch that started this process, only given for the connection made
+    /// when the platform is created.
     pub(crate) fn attach(
         handle: LoopHandle<'static, ()>,
         common: Rc<RefCell<LinuxCommon>>,
         environment: &GraphicalEnvironment,
+        startup_id: Option<String>,
     ) -> anyhow::Result<Self> {
         let display = environment
             .x11_display
@@ -510,6 +516,7 @@ impl X11Connection {
                     activation_token: None,
                     ..environment.clone()
                 },
+                startup_id,
                 modifiers: Modifiers::default(),
                 capslock: Capslock::default(),
                 last_modifiers_changed_event: Modifiers::default(),
@@ -1764,6 +1771,8 @@ impl X11Client {
             .resource_database
             .get_string("Xft.rgba", "Xft.Rgba")
             .is_some_and(|v| v.eq_ignore_ascii_case("bgr"));
+        // A pop-up is override-redirect, so the window manager never sees it map.
+        let can_end_launch = params.kind != WindowKind::PopUp;
         let window = X11Window::new(
             handle,
             X11ClientStatePtr(Rc::downgrade(&self.0)),
@@ -1793,6 +1802,9 @@ impl X11Client {
             ),
         )
         .log_err();
+        if can_end_launch && let Some(startup_id) = state.startup_id.take() {
+            window.0.adopt_launch(startup_id);
+        }
         xcb_flush(&state.xcb_connection);
 
         let window_ref = WindowRef {
