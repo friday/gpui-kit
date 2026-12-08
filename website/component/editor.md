@@ -655,7 +655,7 @@ buffer/display positions.
 ### Spacers
 
 A `Spacer` is a run of blank rows above or below a buffer line. It holds no text: it has
-no line number, the caret steps over it, a click on it lands on the row of text beside
+no line number of its own, the caret steps over it, a click on it lands on the row of text beside
 it, and line decorations, selections, search matches and inline colors pass it by. Its
 rows are display rows like any other, so the scroll height, scrolling to a line and
 `row_bounds` count them. Two editors shown side by side pad their shorter lines with
@@ -711,6 +711,18 @@ depends on another editor's rows, call `refresh_spacers` when that editor's
 `display_map().version()` changes. `Spacer::above(0, rows)` pads the top of the text, and
 `with_background` fills the rows, gutter included. A spacer on a line hidden by a fold,
 or past the last line, is not shown.
+
+An owner that draws lines of its own over a spacer's rows, as a unified diff draws the
+removed lines, can number them: `with_line_number(row, number, color)` shows `number`
+beside the spacer's row `row`, counted from its first, where the line numbers stand and
+in a color of its own. The lane widens for a number longer than the line count needs.
+
+```rust
+// Two removed lines, 40 and 41 of the old file, the first wrapping over two rows.
+Spacer::above(line, 3)
+    .with_line_number(0, 40, removed)
+    .with_line_number(2, 41, removed)
+```
 
 In the display map, spacer rows are display rows: `display_row_count()` counts them,
 `buffer_line_to_display_row_range(line)` holds only the rows of the line's text,

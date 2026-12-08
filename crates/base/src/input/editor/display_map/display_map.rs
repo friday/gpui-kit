@@ -17,9 +17,9 @@ use super::text_wrapper::{FontSpan, LineItem, WrapDisplayPoint};
 use super::wrap_map::WrapMap;
 use super::{BufferPoint, DisplayPoint};
 use crate::input::Point as TreeSitterPoint;
-use crate::input::Spacer;
 use crate::input::display_map::WrapPoint;
 use crate::input::rope_ext::RopeExt as _;
+use crate::input::{Spacer, SpacerLineNumber};
 
 /// DisplayMap is the main interface for Editor/Input coordinate mapping.
 ///
@@ -40,6 +40,8 @@ pub struct DisplayMap {
     spacer_map: SpacerMap,
     /// The spacers as they were last set, before projection.
     spacers: Vec<Spacer>,
+    /// The largest line number the spacers were given, 0 for none.
+    widest_spacer_line_number: usize,
     /// The rows version the spacers were last projected at, `None` when they
     /// must be projected again.
     spacers_projected: Option<usize>,
@@ -55,6 +57,7 @@ impl DisplayMap {
             fold_map: FoldMap::new(),
             spacer_map: SpacerMap::default(),
             spacers: Vec::new(),
+            widest_spacer_line_number: 0,
             spacers_projected: None,
             spacers_version: 0,
         }
@@ -203,6 +206,12 @@ impl DisplayMap {
         if spacers == self.spacers {
             return;
         }
+        self.widest_spacer_line_number = spacers
+            .iter()
+            .flat_map(Spacer::line_numbers)
+            .map(|given| given.number)
+            .max()
+            .unwrap_or(0);
         self.spacers = spacers;
         self.spacers_version = self.spacers_version.wrapping_add(1);
         self.spacers_projected = None;
@@ -245,6 +254,34 @@ impl DisplayMap {
                     run.background_in_gutter,
                 ))
             })
+    }
+
+    /// The line numbers the spacers were given on the display rows within
+    /// `rows`, beside the buffer lines within `lines`: the display row each
+    /// stands on, and the number.
+    pub(crate) fn spacer_line_numbers(
+        &self,
+        lines: Range<usize>,
+        rows: Range<usize>,
+    ) -> impl Iterator<Item = (usize, SpacerLineNumber)> + '_ {
+        self.spacer_map
+            .runs_beside(lines)
+            .filter(move |&(start, run)| start < rows.end && start + run.rows > rows.start)
+            .flat_map(move |(start, run)| {
+                let numbers = self.spacers[run.spacer].line_numbers();
+                // In row order, so only the rows in view are walked.
+                let first = numbers.partition_point(|given| start + given.row < rows.start);
+                let last = numbers.partition_point(|given| start + given.row < rows.end);
+                numbers[first..last]
+                    .iter()
+                    .filter(move |given| given.row < run.rows)
+                    .map(move |&given| (start + given.row, given))
+            })
+    }
+
+    /// The largest line number the spacers were given, 0 for none.
+    pub(crate) fn widest_spacer_line_number(&self) -> usize {
+        self.widest_spacer_line_number
     }
 
     /// The display row of text nearest a display row: the row itself when it

@@ -1955,9 +1955,13 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         window: &Window,
     ) -> (Pixels, Pixels) {
         // Reserve three digits for small documents, then follow the actual
-        // line count up to seven digits.
+        // line count, or a larger number a spacer row was given, up to nine
+        // digits.
         let line_number_len = if state.mode.line_number() {
-            line_number_len(text.lines_len())
+            line_number_len(
+                text.lines_len()
+                    .max(state.display_map.widest_spacer_line_number()),
+            )
         } else {
             0
         };
@@ -3539,6 +3543,9 @@ pub(super) struct PrepaintState {
     ///
     /// Each is the shaped number and the count of soft wrapped rows it spans.
     line_numbers: Option<Vec<(ShapedLine, usize)>>,
+    /// The numbers the spacer rows in view were given, each with the top of
+    /// its row.
+    spacer_line_numbers: Vec<(ShapedLine, Pixels)>,
     line_number_baseline_offset: Pixels,
     /// Size of the scrollable area by entire lines.
     scroll_size: Size<Pixels>,
@@ -3921,7 +3928,14 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         );
         // Spacers move every row below them, so they are placed once the text
         // is wrapped to this width and before anything is laid out by row.
+        let widest_given = self.state.read(cx).display_map.widest_spacer_line_number();
         self.ask_for_spacers(cx);
+        let widest_spacer_line_number = self.state.read(cx).display_map.widest_spacer_line_number();
+        // The lane was measured before the spacers were asked for, and is
+        // measured again with their numbers on the next frame.
+        if line_number_len(widest_given) != line_number_len(widest_spacer_line_number) {
+            window.request_animation_frame();
+        }
         let (resolved_scroll_y_f64, reveal_on_resize, resize_reveal_owned) =
             self.resolve_vertical_scroll_f64(bounds.size, line_height, window, cx);
         let state = self.state.read(cx);
@@ -4391,6 +4405,34 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         } else {
             None
         };
+        let spacer_line_numbers = match (
+            state.mode.line_number(),
+            last_layout.visible_buffer_lines.first(),
+            last_layout.visible_buffer_lines.last(),
+        ) {
+            (true, Some(&first), Some(&last)) => {
+                let ghost_height = last_layout.ghost_lines.map_or(px(0.), |(_, height)| height);
+                state
+                    .display_map
+                    .spacer_line_numbers(first..last + 1, visible_display_rows)
+                    .map(|(row, given)| {
+                        let mut top = last_layout.display_row_y(row);
+                        if ghost_end.is_some_and(|end| row >= end) {
+                            top += ghost_height;
+                        }
+                        let number = self.line_number_renderer.shape_spacer_line_number(
+                            given.number,
+                            given.color,
+                            &text_style,
+                            window,
+                            cx,
+                        );
+                        (number, top)
+                    })
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
 
         let hover_definition_hitbox = M::hover_definition_hitbox(state, window, cx);
         let indent_guides_path =
@@ -4536,6 +4578,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             last_layout,
             scroll_size,
             line_numbers,
+            spacer_line_numbers,
             line_number_baseline_offset,
             cursor_infos,
             cursor_scroll_offset,
@@ -4882,7 +4925,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             let folding = self.state.read(cx).mode.is_folding();
 
             // Each item is the normal lines, numbered where its row is laid
-            // out, so a spacer row has no number.
+            // out. A spacer row shows only a number it was given.
             for (((line_no, rows), &buffer_line), (top, _)) in line_numbers
                 .iter()
                 .zip(prepaint.last_layout.visible_buffer_lines.iter())
@@ -4909,6 +4952,14 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
                 let p = point(
                     input_bounds.origin.x + x,
                     y + prepaint.line_number_baseline_offset,
+                );
+                _ = line_no.paint(p, line_height, TextAlign::Left, None, window, cx);
+            }
+            for (line_no, top) in &prepaint.spacer_line_numbers {
+                let x = line_number_x(&prepaint.last_layout, folding, line_no.width);
+                let p = point(
+                    input_bounds.origin.x + x,
+                    origin.y + *top + prepaint.line_number_baseline_offset,
                 );
                 _ = line_no.paint(p, line_height, TextAlign::Left, None, window, cx);
             }
@@ -7366,6 +7417,104 @@ mod tests {
                 assert_eq!(active(window, cx), vec![2]);
             });
         }
+    }
+
+    /// Shapes as the default renderer does, and keeps each number a spacer
+    /// row was given as it is shaped.
+    #[derive(Clone, Default)]
+    struct SpacerNumbers(Rc<std::cell::RefCell<Vec<(usize, Hsla)>>>);
+
+    impl EditorLineNumberRenderer for SpacerNumbers {
+        fn measure_line_numbers(
+            &self,
+            digit_count: usize,
+            body_style: &TextStyle,
+            window: &Window,
+        ) -> (Pixels, Pixels) {
+            ().measure_line_numbers(digit_count, body_style, window)
+        }
+
+        fn shape_line_number(
+            &self,
+            number: usize,
+            is_active: bool,
+            body_style: &TextStyle,
+            window: &Window,
+            cx: &App,
+        ) -> ShapedLine {
+            ().shape_line_number(number, is_active, body_style, window, cx)
+        }
+
+        fn shape_spacer_line_number(
+            &self,
+            number: usize,
+            color: Hsla,
+            body_style: &TextStyle,
+            window: &Window,
+            cx: &App,
+        ) -> ShapedLine {
+            self.0.borrow_mut().push((number, color));
+            ().shape_spacer_line_number(number, color, body_style, window, cx)
+        }
+    }
+
+    struct SpacerNumberHarness(Entity<EditorState>, SpacerNumbers);
+
+    impl Render for SpacerNumberHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(Editor::new(&self.0).with_line_number_renderer(self.1.clone()))
+        }
+    }
+
+    #[gpui::test]
+    fn spacer_rows_in_view_show_the_numbers_they_were_given(cx: &mut TestAppContext) {
+        use crate::input::Spacer;
+
+        cx.update(crate::init);
+        let numbers = SpacerNumbers::default();
+        let mut editor = None;
+        let window = cx.open_window(size(px(240.), px(140.)), |window, cx| {
+            let state = cx.new(|cx| EditorState::new(window, cx).default_value("one\ntwo\nthree"));
+            editor = Some(state.clone());
+            SpacerNumberHarness(state, numbers.clone())
+        });
+        let editor = editor.unwrap();
+        let held = Rc::new(HeldSpacers::default());
+        *held.spacers.borrow_mut() = vec![
+            Spacer::above(1, 3)
+                .with_line_number(2, 12_345, gpui::blue())
+                .with_line_number(0, 4, gpui::red()),
+            // Far below the view.
+            Spacer::below(2, 60).with_line_number(59, 7, gpui::red()),
+        ];
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| {
+            let lane = |window: &mut Window, cx: &mut App| {
+                numbers.0.borrow_mut().clear();
+                window.draw(cx).clear(cx);
+                editor
+                    .read(cx)
+                    .last_layout
+                    .as_ref()
+                    .unwrap()
+                    .line_number_width
+            };
+            let own = lane(window, cx);
+            editor.update(cx, |state, cx| {
+                state.set_spacer_provider(Some(held.clone()), cx);
+            });
+            lane(window, cx);
+            // The lane is measured with the given numbers from the frame after
+            // they were asked for: five digits where the three lines need
+            // three.
+            assert!(lane(window, cx) > own);
+            assert_eq!(
+                *numbers.0.borrow(),
+                [(4, gpui::red()), (12_345, gpui::blue())]
+            );
+        });
     }
 
     /// Paints an input moved by its parent, then counts the views a draw with
