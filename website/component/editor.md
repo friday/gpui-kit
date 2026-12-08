@@ -860,7 +860,7 @@ Base-only applications can supply computed geometry and shaped labels through
 
 Line numbers are right-aligned before the folding controls. Their lane reserves
 the widest digit in the configured font for each supported
-position, with a minimum of three positions and a maximum of seven.
+position, with a minimum of three positions and a maximum of nine.
 
 An editor that holds part of a file can number each line as it stands in the
 whole file. `with_line_numbers` takes one number per line, in order. Lines past
