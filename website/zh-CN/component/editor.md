@@ -536,7 +536,7 @@ let version = map.version();
 
 ### 填充行
 
-`Spacer` 是位于某个缓冲区行上方或下方的一组空白行。它不包含文本：没有行号，光标会跳过它，
+`Spacer` 是位于某个缓冲区行上方或下方的一组空白行。它不包含文本：没有自己的行号，光标会跳过它，
 点击它会落到旁边的文本行上，行装饰、选区、搜索匹配和内联颜色都不会覆盖它。它的行与其他显示行一样，
 因此滚动高度、滚动到某一行以及 `row_bounds` 都会把它计算在内。并排显示的两个编辑器可以用填充行补齐
 较矮的行，使两侧对应的行无论各自如何换行都从同一高度开始，就像并排 diff 那样。
@@ -586,6 +586,17 @@ left.update(cx, |state, cx| state.set_spacer_provider(Some(level), cx));
 宽度完成换行，并且不在编辑器的任何更新之内，因此 provider 可以读取本编辑器和其他编辑器。若结果依赖另一个
 编辑器的行，请在该编辑器的 `display_map().version()` 变化时调用 `refresh_spacers`。`Spacer::above(0, rows)`
 在文本顶部补行，`with_background` 为这些行（包括行号槽）填充颜色。位于折叠隐藏的行或最后一行之后的填充行不会显示。
+
+若所有者在填充行上绘制自己的行（例如 unified diff 绘制被删除的行），可以为它们编号：
+`with_line_number(row, number, color)` 在填充行的第 `row` 行（从第一行起算）旁边显示 `number`，
+位置与其他行号相同，颜色由调用方指定。行号位数多于行数所需时，行号区域会随之加宽。
+
+```rust
+// 旧文件中被删除的第 40 和第 41 行，第一行换行后占两行。
+Spacer::above(line, 3)
+    .with_line_number(0, 40, removed)
+    .with_line_number(2, 41, removed)
+```
 
 在显示映射中，填充行也是显示行：`display_row_count()` 会计入它们，`buffer_line_to_display_row_range(line)`
 只包含该行文本所占的行，`display_row_to_buffer_line(row)` 把填充行视为它旁边的那一行，`is_spacer_row(row)`

@@ -94,6 +94,29 @@ impl EditorLineNumberRenderer for GutterStyle {
             self.line_number_color
                 .unwrap_or(cx.theme().muted_foreground)
         };
+        self.shape_number(number, color, body_style, window)
+    }
+
+    fn shape_spacer_line_number(
+        &self,
+        number: usize,
+        color: Hsla,
+        body_style: &TextStyle,
+        window: &Window,
+        _: &App,
+    ) -> ShapedLine {
+        self.shape_number(number, color, body_style, window)
+    }
+}
+
+impl GutterStyle {
+    fn shape_number(
+        &self,
+        number: usize,
+        color: Hsla,
+        body_style: &TextStyle,
+        window: &Window,
+    ) -> ShapedLine {
         // Base aligns shaped advances, so padding would distort the label width.
         let label: SharedString = number.to_string().into();
         // Build only the shaping inputs; cloning TextStyle for every visible
@@ -126,9 +149,7 @@ impl EditorLineNumberRenderer for GutterStyle {
             None,
         )
     }
-}
 
-impl GutterStyle {
     /// Sets the gap before the body text, after any folding controls.
     ///
     /// Accepts rems that follow window zoom or pixels for a fixed gap.
