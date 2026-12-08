@@ -43,8 +43,9 @@ thread_local! {
 ///
 /// On Wayland it is that launch's `XDG_ACTIVATION_TOKEN`, presented in place of a token the app
 /// asks for itself, which the compositor is likely to refuse. On X11 it is that launch's
-/// `DESKTOP_STARTUP_ID`, and the activation tells the desktop the launch is done, so its busy
-/// cursor goes.
+/// `DESKTOP_STARTUP_ID`. The activation asks for the window with the time of the user's action
+/// that the ID ends in, which a window manager that guards against focus stealing wants, and
+/// tells the desktop the launch is done, so its busy cursor goes.
 // TODO: a side channel, since `PlatformWindow::activate` is in gpui, which this fork does not
 // carry. Goes when `activate` takes the token.
 pub fn activate_next_window_with_token(token: String) {
