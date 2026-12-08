@@ -34,7 +34,7 @@ use std::{
 
 use super::{
     X11Display, XINPUT_ALL_DEVICE_GROUPS, XINPUT_ALL_DEVICES,
-    startup_notification::remove_message_pieces,
+    startup_notification::{launch_time, remove_message_pieces},
 };
 
 x11rb::atom_manager! {
@@ -1606,10 +1606,17 @@ impl PlatformWindow for X11Window {
     }
 
     fn activate(&self) {
-        if let Some(startup_id) = crate::linux::take_next_activation_token() {
-            self.0.end_launch(&startup_id);
+        let startup_id = crate::linux::take_next_activation_token();
+        if let Some(startup_id) = &startup_id {
+            self.0.end_launch(startup_id);
         }
-        let data = [1, xproto::Time::CURRENT_TIME.into(), 0, 0, 0];
+        // Without the time of the user's action, KWin weighs the request against the last time
+        // the user used this window, and flashes its taskbar entry instead.
+        let time = startup_id
+            .as_deref()
+            .and_then(launch_time)
+            .unwrap_or(xproto::Time::CURRENT_TIME.into());
+        let data = [1, time, 0, 0, 0];
         let message = xproto::ClientMessageEvent::new(
             32,
             self.0.x_window,
