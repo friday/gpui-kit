@@ -880,6 +880,18 @@ the line count needs:
 Editor::new(&editor).gutter_style(GutterStyle::default().with_line_numbers(vec![1, 40, 41]))
 ```
 
+An owner that picks out lines that belong together, such as every line of one
+commit, can show their numbers in a color of their own.
+`with_marked_line_numbers` takes the lines, counted from 0 and in ascending
+order, and the color. A marked line's number takes that color even with the
+caret on it, so leave the caret line out to keep it in the current line's
+color:
+
+```rust
+// The first and fifth lines' numbers a shade brighter than the rest.
+Editor::new(&editor).gutter_style(GutterStyle::default().with_marked_line_numbers(vec![0, 4], brighter))
+```
+
 ## Sizes
 
 When an Editor shares a form with Input and Textarea, apply the same `Sizable`
