@@ -20,6 +20,15 @@ pub struct GutterStyle {
     line_number_font_family: Option<SharedString>,
     line_number_font_size: Option<AbsoluteLength>,
     line_numbers: Option<Arc<[usize]>>,
+    marked_lines: Option<MarkedLines>,
+}
+
+/// Lines whose numbers the gutter shows in a color of their own.
+#[derive(Clone, Debug, PartialEq)]
+struct MarkedLines {
+    /// Counted from 0, in ascending order.
+    lines: Arc<[usize]>,
+    color: Hsla,
 }
 
 impl EditorLineNumberRenderer for GutterStyle {
@@ -80,19 +89,18 @@ impl EditorLineNumberRenderer for GutterStyle {
         window: &Window,
         cx: &App,
     ) -> ShapedLine {
+        let color = self.number_color(
+            number,
+            is_active,
+            cx.theme().muted_foreground,
+            cx.theme().foreground,
+        );
         let number = match self.line_numbers.as_deref() {
             Some(numbers) => match number.checked_sub(1).and_then(|line| numbers.get(line)) {
                 Some(&given) => given,
                 None => return ShapedLine::default(),
             },
             None => number,
-        };
-        let color = if is_active {
-            self.active_line_number_color
-                .unwrap_or(cx.theme().foreground)
-        } else {
-            self.line_number_color
-                .unwrap_or(cx.theme().muted_foreground)
         };
         self.shape_number(number, color, body_style, window)
     }
@@ -110,6 +118,23 @@ impl EditorLineNumberRenderer for GutterStyle {
 }
 
 impl GutterStyle {
+    /// The color of the number of line `number`, counted from 1, where `normal`
+    /// and `active` are the theme's. A marked line's color wins over the caret
+    /// line's, which leaves the choice to the owner: it can leave the caret
+    /// line out of the marks.
+    fn number_color(&self, number: usize, is_active: bool, normal: Hsla, active: Hsla) -> Hsla {
+        let marked = self.marked_lines.as_ref().filter(|marked| {
+            number
+                .checked_sub(1)
+                .is_some_and(|line| marked.lines.binary_search(&line).is_ok())
+        });
+        match marked {
+            Some(marked) => marked.color,
+            None if is_active => self.active_line_number_color.unwrap_or(active),
+            None => self.line_number_color.unwrap_or(normal),
+        }
+    }
+
     fn shape_number(
         &self,
         number: usize,
@@ -192,6 +217,18 @@ impl GutterStyle {
         self
     }
 
+    /// Shows the numbers of `lines`, counted from 0 and in ascending order,
+    /// in `color`, as an owner picks out lines that belong together. A
+    /// marked caret line's number takes `color` too, so an owner that wants
+    /// it in the current line's color leaves it out.
+    pub fn with_marked_line_numbers(mut self, lines: impl Into<Arc<[usize]>>, color: Hsla) -> Self {
+        self.marked_lines = Some(MarkedLines {
+            lines: lines.into(),
+            color,
+        });
+        self
+    }
+
     /// Returns the explicitly specified gap.
     pub fn gap(&self) -> Option<AbsoluteLength> {
         self.gap
@@ -237,6 +274,9 @@ impl GutterStyle {
             .or(self.line_number_font_size);
         if let Some(numbers) = overrides.line_numbers {
             self.line_numbers = Some(numbers);
+        }
+        if let Some(marked) = overrides.marked_lines {
+            self.marked_lines = Some(marked);
         }
     }
 
@@ -302,6 +342,25 @@ mod tests {
         style.apply_overrides(GutterStyle::default().with_active_line_number_color(normal));
         assert_eq!(style.active_line_number_color(), Some(normal));
         assert_eq!(style.line_number_color(), Some(Hsla::transparent_black()));
+    }
+
+    #[test]
+    fn marked_lines_take_their_color_even_with_the_caret_on_them() {
+        let (normal, active, marked) = (gpui::red(), gpui::green(), gpui::blue());
+        let mut style = GutterStyle::default().with_marked_line_numbers(vec![0, 4], marked);
+        let color = |style: &GutterStyle, number, is_active| {
+            style.number_color(number, is_active, normal, active)
+        };
+        assert_eq!(color(&style, 1, false), marked);
+        assert_eq!(color(&style, 5, false), marked);
+        assert_eq!(color(&style, 2, false), normal);
+        assert_eq!(color(&style, 1, true), marked);
+        assert_eq!(color(&style, 2, true), active);
+
+        // Marks survive an override that names none, so the theme's gutter
+        // and an owner's can be layered.
+        style.apply_overrides(GutterStyle::default().with_line_number_color(normal));
+        assert_eq!(color(&style, 5, false), marked);
     }
 
     #[test]

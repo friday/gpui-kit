@@ -724,6 +724,14 @@ Component 在每帧测量行号区域并整形可见行号；Base 使用结果�
 Editor::new(&editor).gutter_style(GutterStyle::default().with_line_numbers(vec![1, 40, 41]))
 ```
 
+若所有者需要标出属于同一组的行（例如同一个提交的所有行），可以让这些行的行号使用单独的颜色。
+`with_marked_line_numbers` 接收这些行（从 0 起算，按升序排列）和颜色。即使光标位于被标出的行上，该行行号也使用这个颜色。若要让它保持当前行的颜色，请不要把光标所在行放进列表：
+
+```rust
+// 第一行和第五行的行号比其他行稍亮。
+Editor::new(&editor).gutter_style(GutterStyle::default().with_marked_line_numbers(vec![0, 4], brighter))
+```
+
 ## 尺寸
 
 Editor 与 Input、Textarea 放在同一个表单中时，可以通过 `Sizable` 设置相同的尺寸档位，
