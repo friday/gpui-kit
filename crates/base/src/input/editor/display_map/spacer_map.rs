@@ -24,6 +24,8 @@ pub(super) struct SpacerRows {
     pub(super) rows: usize,
     pub(super) background: Option<Hsla>,
     pub(super) background_in_gutter: bool,
+    /// The index of the spacer the rows were placed from.
+    pub(super) spacer: usize,
     /// How many spacer rows the runs before this one hold.
     rows_before: usize,
 }
@@ -69,8 +71,9 @@ impl SpacerMap {
     ) {
         let mut runs: Vec<SpacerRows> = spacers
             .iter()
-            .filter(|spacer| spacer.rows() > 0)
-            .filter_map(|spacer| {
+            .enumerate()
+            .filter(|(_, spacer)| spacer.rows() > 0)
+            .filter_map(|(index, spacer)| {
                 let rows = fold_rows(spacer.line())?;
                 Some(SpacerRows {
                     before: if spacer.is_above() {
@@ -83,6 +86,7 @@ impl SpacerMap {
                     rows: spacer.rows(),
                     background: spacer.background(),
                     background_in_gutter: spacer.background_in_gutter(),
+                    spacer: index,
                     rows_before: 0,
                 })
             })

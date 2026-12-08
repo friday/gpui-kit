@@ -141,7 +141,7 @@ pub use native::{NativeMenu, NativeMenuItem};
 pub use rope_ext::{InputEdit, Point, RopeExt, RopeLines};
 pub use ropey::Rope;
 pub use search::{SearchMatchPlacement, SearchMatcher, SearchSession};
-pub use spacers::{Spacer, SpacerProvider};
+pub use spacers::{Spacer, SpacerLineNumber, SpacerProvider};
 pub use spelling::{CorrectSpelling, LearnSpelling, Misspelling, SpellChecker};
 pub use state::*;
 pub use textarea::{Textarea, TextareaState};

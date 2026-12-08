@@ -6,8 +6,9 @@ use super::{EditorMode, InputBaseState};
 
 /// Blank rows an editor shows above or below a buffer line.
 ///
-/// A spacer row holds no text: it has no line number, the caret never stands
-/// on it, and line decorations, selections and search matches pass it by.
+/// A spacer row holds no text: the caret never stands on it, and line
+/// decorations, selections and search matches pass it by. It has no line
+/// number of its own, though its owner can give it one to show.
 /// Two editors shown side by side pad their shorter lines with spacers, so that
 /// lines paired across them start level however each one wraps.
 #[derive(Clone, Debug, PartialEq)]
@@ -17,6 +18,17 @@ pub struct Spacer {
     above: bool,
     background: Option<Hsla>,
     background_in_gutter: bool,
+    /// In row order.
+    line_numbers: Vec<SpacerLineNumber>,
+}
+
+/// A line number the gutter shows beside one row of a [`Spacer`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpacerLineNumber {
+    /// The row, counted from the spacer's first.
+    pub row: usize,
+    pub number: usize,
+    pub color: Hsla,
 }
 
 impl Spacer {
@@ -29,6 +41,7 @@ impl Spacer {
             above: false,
             background: None,
             background_in_gutter: true,
+            line_numbers: Vec::new(),
         }
     }
 
@@ -79,6 +92,22 @@ impl Spacer {
     /// Whether the background also fills the rows' gutter.
     pub fn background_in_gutter(&self) -> bool {
         self.background_in_gutter
+    }
+
+    /// Show `number` in `color` in the gutter beside the spacer's row `row`,
+    /// counted from its first, as a line drawn over the rows by its owner
+    /// would be numbered. The number stands where the line numbers do, and
+    /// the lane widens for one longer than the line count needs.
+    pub fn with_line_number(mut self, row: usize, number: usize, color: Hsla) -> Self {
+        let at = self.line_numbers.partition_point(|given| given.row <= row);
+        self.line_numbers
+            .insert(at, SpacerLineNumber { row, number, color });
+        self
+    }
+
+    /// The line numbers shown beside the spacer's rows, in row order.
+    pub fn line_numbers(&self) -> &[SpacerLineNumber] {
+        &self.line_numbers
     }
 }
 

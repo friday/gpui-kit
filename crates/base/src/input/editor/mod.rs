@@ -1,5 +1,5 @@
 use gpui::{
-    App, Div, Entity, EntityId, InteractiveElement as _, IntoElement, Pixels, ShapedLine,
+    App, Div, Entity, EntityId, Hsla, InteractiveElement as _, IntoElement, Pixels, ShapedLine,
     SharedString, Stateful, TextRun, TextStyle, View, ViewElement, Window, px,
 };
 
@@ -40,6 +40,25 @@ pub trait EditorLineNumberRenderer: 'static {
         window: &Window,
         cx: &App,
     ) -> ShapedLine;
+
+    /// Shapes a line number a spacer row was given, in the `color` it was
+    /// given. The default shapes it as a line's number whose text is that
+    /// color, so a renderer that picks its own colors or numbers must
+    /// override it.
+    fn shape_spacer_line_number(
+        &self,
+        number: usize,
+        color: Hsla,
+        body_style: &TextStyle,
+        window: &Window,
+        cx: &App,
+    ) -> ShapedLine {
+        let style = TextStyle {
+            color,
+            ..body_style.clone()
+        };
+        self.shape_line_number(number, false, &style, window, cx)
+    }
 }
 
 impl EditorLineNumberRenderer for () {

@@ -352,6 +352,9 @@ mod tests {
             };
             assert_eq!(label(2).as_ref(), "2000");
             assert_eq!(label(3).as_ref(), "");
+            // A spacer row's number is its own, not one of the lines'.
+            let spacer = numbers.shape_spacer_line_number(3, gpui::red(), &body, window, cx);
+            assert_eq!(spacer.text.as_ref(), "3");
         });
     }
 
