@@ -52,7 +52,7 @@ use super::{
 };
 
 use crate::linux::{
-    DEFAULT_CURSOR_ICON_NAME, capslock_from_xkb, cursor_style_to_icon_names,
+    DEFAULT_CURSOR_ICON_NAME, break_off_composition, capslock_from_xkb, cursor_style_to_icon_names,
     drops_pending_composition, get_xkb_compose_state, is_within_click_distance, keystroke_from_xkb,
     keystroke_underlying_dead_key, log_cursor_icon_warning, modifiers_from_xkb, new_xkb_context,
     open_uri_internal,
@@ -1215,16 +1215,20 @@ impl X11Client {
                                 return Some(());
                             }
                             xkbc::Status::Cancelled => {
-                                let pre_edit = state.pre_edit_text.take();
+                                let typed = break_off_composition(
+                                    &mut compose_state,
+                                    &mut state.pre_edit_text,
+                                    keysym,
+                                );
+                                let pending = state.pre_edit_text.clone();
                                 drop(state);
-                                if let Some(pre_edit) = pre_edit {
-                                    window.handle_ime_commit(pre_edit);
+                                if let Some(typed) = typed {
+                                    window.handle_ime_commit(typed);
                                 }
-                                if let Some(current_key) = keystroke_underlying_dead_key(keysym) {
-                                    window.handle_ime_preedit(current_key);
+                                if let Some(pending) = pending {
+                                    window.handle_ime_preedit(pending);
                                 }
                                 state = self.0.borrow_mut();
-                                compose_state.feed(keysym);
                             }
                             _ => {}
                         }

@@ -88,8 +88,8 @@ use super::{
 
 use crate::linux::{
     DOUBLE_CLICK_INTERVAL, LinuxCommon, LinuxKeyboardLayout, PIPE_READ_TIMEOUT, SCROLL_LINES,
-    capslock_from_xkb, cursor_style_to_icon_names, drops_pending_composition,
-    get_xkb_compose_state, is_within_click_distance, keystroke_from_xkb,
+    break_off_composition, capslock_from_xkb, cursor_style_to_icon_names,
+    drops_pending_composition, get_xkb_compose_state, is_within_click_distance, keystroke_from_xkb,
     keystroke_underlying_dead_key, modifiers_from_xkb, new_xkb_context, open_uri_internal,
     read_fd_with_timeout, reveal_path_internal,
     wayland::{
@@ -2224,18 +2224,19 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                                     state = client.borrow_mut();
                                 }
                                 xkb::Status::Cancelled => {
-                                    let pre_edit = state.pre_edit_text.take();
-                                    let new_pre_edit = keystroke_underlying_dead_key(keysym);
-                                    state.pre_edit_text = new_pre_edit.clone();
+                                    let typed = break_off_composition(
+                                        &mut compose,
+                                        &mut state.pre_edit_text,
+                                        keysym,
+                                    );
+                                    let pending = state.pre_edit_text.clone();
                                     drop(state);
-                                    if let Some(pre_edit) = pre_edit {
-                                        focused_window.handle_ime(ImeInput::InsertText(pre_edit));
+                                    if let Some(typed) = typed {
+                                        focused_window.handle_ime(ImeInput::InsertText(typed));
                                     }
-                                    if let Some(current_key) = new_pre_edit {
-                                        focused_window
-                                            .handle_ime(ImeInput::SetMarkedText(current_key));
+                                    if let Some(pending) = pending {
+                                        focused_window.handle_ime(ImeInput::SetMarkedText(pending));
                                     }
-                                    compose.feed(keysym);
                                     state = client.borrow_mut();
                                 }
                                 _ => {}

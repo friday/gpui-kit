@@ -1679,6 +1679,20 @@ pub(super) fn drops_pending_composition(keysym: Keysym) -> bool {
     matches!(keysym, Keysym::Escape | Keysym::BackSpace)
 }
 
+/// Breaks off a pending dead-key or compose sequence with `keysym`, a key that
+/// does not continue it, and returns the accent the sequence showed, now to be
+/// typed. When `keysym` is a dead key too, its accent is left in
+/// `pre_edit_text` as the one pending, and it starts a sequence of its own.
+#[cfg(any(feature = "wayland", feature = "x11"))]
+pub(super) fn break_off_composition(
+    compose: &mut xkb::compose::State,
+    pre_edit_text: &mut Option<String>,
+    keysym: Keysym,
+) -> Option<String> {
+    compose.feed(keysym);
+    std::mem::replace(pre_edit_text, keystroke_underlying_dead_key(keysym))
+}
+
 #[cfg(any(feature = "wayland", feature = "x11"))]
 pub(super) fn modifiers_from_xkb(keymap_state: &State) -> gpui::Modifiers {
     let shift = keymap_state.mod_name_is_active(xkb::MOD_NAME_SHIFT, xkb::STATE_MODS_EFFECTIVE);
@@ -1874,6 +1888,43 @@ mod tests {
             assert_eq!(compose.status(), xkb::Status::Cancelled, "{key:?}");
             assert_eq!(drops_pending_composition(key), drops, "{key:?}");
         }
+    }
+
+    #[cfg(any(feature = "wayland", feature = "x11"))]
+    #[test]
+    fn a_second_dead_key_that_breaks_off_the_first_is_typed_by_the_key_after_it() {
+        let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+        let table = xkb::compose::Table::new_from_buffer(
+            &context,
+            "<dead_acute> <e> : \"é\"\n<dead_grave> <e> : \"è\"\n",
+            "C",
+            xkb::compose::FORMAT_TEXT_V1,
+            xkb::compose::COMPILE_NO_FLAGS,
+        )
+        .expect("a compose table with two dead-key sequences");
+        let after_both_dead_keys = || {
+            let mut compose = xkb::compose::State::new(&table, xkb::compose::STATE_NO_FLAGS);
+            let mut pending = Some("´".to_owned());
+            compose.feed(Keysym::dead_acute);
+            compose.feed(Keysym::dead_grave);
+            assert_eq!(compose.status(), xkb::Status::Cancelled);
+            let typed = break_off_composition(&mut compose, &mut pending, Keysym::dead_grave);
+            assert_eq!(typed.as_deref(), Some("´"));
+            assert_eq!(pending.as_deref(), Some("`"));
+            (compose, pending)
+        };
+
+        let (mut compose, mut pending) = after_both_dead_keys();
+        compose.feed(Keysym::q);
+        assert_eq!(compose.status(), xkb::Status::Cancelled);
+        let typed = break_off_composition(&mut compose, &mut pending, Keysym::q);
+        assert_eq!(typed.as_deref(), Some("`"));
+        assert_eq!(pending, None);
+
+        let (mut compose, _) = after_both_dead_keys();
+        compose.feed(Keysym::e);
+        assert_eq!(compose.status(), xkb::Status::Composed);
+        assert_eq!(compose.utf8().as_deref(), Some("è"));
     }
 
     #[test]
