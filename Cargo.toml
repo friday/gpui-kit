@@ -189,9 +189,10 @@ cap-std = { opt-level = 3 }
 strip = "symbols"
 
 [patch.crates-io]
-# The snapshot's Linux platform as published, with our changes on top. The
-# copy goes when a snapshot the kit pins has them.
+# The Linux platforms of the snapshot and of GPUI Fast as published, with our
+# changes on top of both. A copy goes when a release the kit pins has them.
 gpui-pre-linux = { path = "crates/gpui-pre-linux" }
+gpui-fast-linux = { path = "crates/gpui-fast-linux" }
 
 [workspace.metadata.typos]
 files.extend-exclude = ["**/fixtures/*"]
