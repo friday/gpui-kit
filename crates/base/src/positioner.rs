@@ -260,8 +260,10 @@ fn frame_insets(decorations: Decorations, client_inset: Pixels) -> Edges<Pixels>
 /// Resolves the bounds of a popup of `popup_size`.
 ///
 /// Side placement picks the preferred side when the popup fits, otherwise the
-/// opposite side, otherwise whichever side has more room. The result is always
-/// clamped into the viewport, keeping `margin` from each edge.
+/// opposite side, otherwise whichever side has more room. A horizontal
+/// preference that fits on neither side falls back to a vertical side that
+/// fits, or the one with more room when neither vertical side fits. The result
+/// is always clamped into the viewport, keeping `margin` from each edge.
 #[cfg(test)]
 fn resolve(
     strategy: Strategy,
@@ -337,12 +339,16 @@ fn resolve_placement(
     match preferred {
         Some(Placement::Right) if popup_size.width <= available_right => Placement::Right,
         Some(Placement::Right) if popup_size.width <= available_left => Placement::Left,
-        Some(Placement::Right) if available_right >= available_left => Placement::Right,
-        Some(Placement::Right) => Placement::Left,
+        Some(Placement::Right) if popup_size.height <= available_below => Placement::Bottom,
+        Some(Placement::Right) if popup_size.height <= available_above => Placement::Top,
+        Some(Placement::Right) if available_below >= available_above => Placement::Bottom,
+        Some(Placement::Right) => Placement::Top,
         Some(Placement::Left) if popup_size.width <= available_left => Placement::Left,
         Some(Placement::Left) if popup_size.width <= available_right => Placement::Right,
-        Some(Placement::Left) if available_left >= available_right => Placement::Left,
-        Some(Placement::Left) => Placement::Right,
+        Some(Placement::Left) if popup_size.height <= available_below => Placement::Bottom,
+        Some(Placement::Left) if popup_size.height <= available_above => Placement::Top,
+        Some(Placement::Left) if available_below >= available_above => Placement::Bottom,
+        Some(Placement::Left) => Placement::Top,
         Some(Placement::Bottom) if popup_size.height <= available_below => Placement::Bottom,
         Some(Placement::Bottom) if popup_size.height <= available_above => Placement::Top,
         Some(Placement::Bottom) if available_below >= available_above => Placement::Bottom,
@@ -968,5 +974,20 @@ mod tests {
         assert_eq!(position.1, Placement::Bottom);
         assert_eq!(position.0.top(), WINDOW_MARGIN);
         assert_eq!(position.0.left(), px(60.));
+    }
+
+    #[test]
+    fn falls_back_below_when_neither_horizontal_side_fits() {
+        let trigger = bounds(110., 60., 40., 20.);
+        let position = tooltip_placement(
+            trigger,
+            size_px(120., 30.),
+            size_px(260., 200.),
+            WINDOW_MARGIN,
+            Some(Placement::Right),
+        );
+        assert_eq!(position.1, Placement::Bottom);
+        assert_eq!(position.0.top(), trigger.bottom());
+        assert_eq!(position.0.left(), px(70.));
     }
 }
