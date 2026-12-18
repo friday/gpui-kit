@@ -1492,7 +1492,7 @@ impl PopupMenu {
         let rem_size = window.rem_size();
 
         let is_submenu = matches!(item, PopupMenuItem::Submenu { .. });
-        let clickable = item.is_clickable();
+        let navigable = item.is_navigable();
         let keyboard_selected = selected && self.focus_handle.is_focused(window);
 
         // The theme's heights are rems, so they follow the window's text size
@@ -1515,7 +1515,7 @@ impl PopupMenu {
             .selected(selected)
             .keyboard_selected(keyboard_selected)
             .on_hover(cx.listener(move |this, hovered, window, cx| {
-                if *hovered && clickable {
+                if *hovered {
                     // Pointing elsewhere closes the open submenu; take back
                     // the focus the keyboard may have moved into it.
                     if this.selected_index != Some(ix)
@@ -1525,7 +1525,13 @@ impl PopupMenu {
                     {
                         this.focus_handle.focus(window, cx);
                     }
-                    this.set_highlight(Some(ix), cx);
+                    if navigable {
+                        this.set_highlight(Some(ix), cx);
+                    } else if this.active_submenu().is_some() {
+                        // A heading, separator or bare note takes no highlight,
+                        // but pointing at it still closes the open submenu.
+                        this.set_highlight(None, cx);
+                    }
                 } else if !is_submenu
                     && this.selected_index == Some(ix)
                     // A key press ends hover under a still pointer; keep the
@@ -2705,6 +2711,154 @@ mod tests {
                 Highlight(Some(2)),
                 Highlight(None),
             ]
+        );
+    }
+
+    #[gpui::test]
+    fn hovering_a_disabled_item_moves_the_highlight_to_it(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let row = |selector: &'static str, disabled: bool| {
+            PopupMenuItem::element(move |_, _| {
+                div()
+                    .debug_selector(move || selector.into())
+                    .w(px(100.))
+                    .h(px(20.))
+            })
+            .disabled(disabled)
+        };
+        let (menu, cx) = cx.add_window_view(|_, cx| {
+            PopupMenu::new(cx)
+                .item(row("refused", true).disabled_reason("Unavailable"))
+                .item(row("enabled", false))
+        });
+        cx.update(|window, cx| {
+            let focus_handle = menu.read(cx).focus_handle.clone();
+            focus_handle.focus(window, cx);
+            window.draw(cx).clear(cx);
+        });
+        cx.simulate_keystrokes("down down");
+        assert_eq!(menu.read_with(cx, |menu, _| menu.selected_index), Some(1));
+
+        let refused = cx.debug_bounds("refused").unwrap().center();
+        cx.simulate_mouse_move(refused, None, Default::default());
+        cx.run_until_parked();
+        assert_eq!(
+            menu.read_with(cx, |menu, _| menu.selected_index),
+            Some(0),
+            "hovering a disabled item highlights it"
+        );
+    }
+
+    #[gpui::test]
+    fn the_pointer_entering_a_keyboard_highlighted_disabled_item_keeps_it_selected(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(crate::init);
+        let (menu, cx) = cx.add_window_view(|_, cx| {
+            PopupMenu::new(cx).item(
+                PopupMenuItem::element(|_, _| {
+                    div()
+                        .debug_selector(|| "refused".into())
+                        .w(px(100.))
+                        .h(px(20.))
+                })
+                .disabled(true)
+                .disabled_reason("Unavailable"),
+            )
+        });
+        cx.update(|window, cx| {
+            let focus_handle = menu.read(cx).focus_handle.clone();
+            focus_handle.focus(window, cx);
+            window.draw(cx).clear(cx);
+        });
+        cx.simulate_keystrokes("down");
+        assert_eq!(menu.read_with(cx, |menu, _| menu.selected_index), Some(0));
+
+        let refused = cx.debug_bounds("refused").unwrap().center();
+        cx.simulate_mouse_move(refused, None, Default::default());
+        cx.run_until_parked();
+        assert_eq!(
+            menu.read_with(cx, |menu, _| menu.selected_index),
+            Some(0),
+            "the pointer on the highlighted disabled item keeps its highlight"
+        );
+    }
+
+    #[gpui::test]
+    fn hovering_a_heading_separator_or_disabled_note_leaves_the_highlight_alone(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::ElementId;
+        use gpui_base::test_support::find;
+
+        cx.update(crate::init);
+        let (menu, cx) = cx.add_window_view(|_, cx| {
+            PopupMenu::new(cx)
+                .label("Heading")
+                .separator()
+                .item(PopupMenuItem::element(|_, _| div().w(px(100.)).h(px(20.))).disabled(true))
+                .item(PopupMenuItem::new("One"))
+        });
+        cx.update(|window, cx| {
+            let focus_handle = menu.read(cx).focus_handle.clone();
+            focus_handle.focus(window, cx);
+            window.draw(cx).clear(cx);
+        });
+        cx.simulate_keystrokes("down");
+        assert_eq!(menu.read_with(cx, |menu, _| menu.selected_index), Some(3));
+
+        for ix in 0..3 {
+            let center = cx.update(|window, _| {
+                find(window, &[], &ElementId::from(ix))
+                    .expect("the item is drawn")
+                    .bounds()
+                    .center()
+            });
+            cx.simulate_mouse_move(center, None, Default::default());
+            cx.run_until_parked();
+            assert_eq!(
+                menu.read_with(cx, |menu, _| menu.selected_index),
+                Some(3),
+                "hovering item {ix} leaves the highlight where it was"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn hovering_a_separator_closes_the_open_submenu(cx: &mut gpui::TestAppContext) {
+        use gpui::ElementId;
+        use gpui_base::test_support::find;
+
+        cx.update(crate::init);
+        let (menu, cx) = cx.add_window_view(|window, cx| {
+            PopupMenu::new(cx)
+                .submenu("More", window, cx, |menu, _, _| {
+                    menu.menu("Inner", Box::new(Cancel))
+                })
+                .separator()
+                .item(PopupMenuItem::new("One"))
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let center = |ix: usize, cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, _| {
+                find(window, &[], &ElementId::from(ix))
+                    .expect("the item is drawn")
+                    .bounds()
+                    .center()
+            })
+        };
+
+        let submenu = center(0, cx);
+        cx.simulate_mouse_move(submenu, None, Default::default());
+        cx.run_until_parked();
+        assert!(menu.read_with(cx, |menu, _| menu.active_submenu().is_some()));
+
+        let separator = center(1, cx);
+        cx.simulate_mouse_move(separator, None, Default::default());
+        cx.run_until_parked();
+        assert!(
+            menu.read_with(cx, |menu, _| menu.active_submenu().is_none()),
+            "the submenu closes once the pointer rests on the separator"
         );
     }
 
