@@ -7,7 +7,7 @@ use std::{
 
 use gpui::{
     Action, AnyElement, AnyView, App, AppContext, AvailableSpace, Bounds, Context, ElementId,
-    FocusHandle, GlobalElementId, IntoElement, MouseButton, ParentElement, Pixels, Render,
+    Entity, FocusHandle, GlobalElementId, IntoElement, MouseButton, ParentElement, Pixels, Render,
     SharedString, Size, StatefulInteractiveElement, StyleRefinement, Styled, Window, div,
     prelude::FluentBuilder, px, size,
 };
@@ -318,11 +318,79 @@ struct TooltipTrigger {
     bounds: Bounds<Pixels>,
 }
 
-/// Whether a trigger's tooltip was last shown or hidden for its keyboard focus.
+/// Whether a trigger's tooltip was last shown or hidden for its keyboard focus
+/// or highlight.
 #[derive(Default, Clone, Copy)]
 struct TooltipFocusShown(bool);
 
 type TooltipBuilder = Rc<dyn Fn(&mut Window, &mut App) -> AnyView>;
+
+/// Records the trigger's lifetime state and, when `keyboard_active` is given,
+/// shows or hides its tooltip as the keyboard state changes. A hide waits for
+/// the pointer grace period unless `hide_at_once` is set.
+#[allow(clippy::too_many_arguments)]
+fn prepaint_tooltip(
+    trigger: &Rc<RefCell<TooltipTrigger>>,
+    trigger_id: &'static str,
+    keyboard_active: Option<bool>,
+    hide_at_once: bool,
+    preferred_placement: Option<Placement>,
+    build_tooltip: &TooltipBuilder,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let id = window.with_global_id(trigger_id.into(), |id, _| id.clone());
+    // GPUI retains keyed element state for cached subtrees too, and
+    // drops it after a frame that no longer contains the trigger.
+    let lifetime = window.with_element_state(&id, |state: Option<TooltipLifetime>, _| {
+        let state = state.unwrap_or_default();
+        (Rc::downgrade(&state.0), state)
+    });
+    *trigger.borrow_mut() = TooltipTrigger {
+        id: Some(id.clone()),
+        lifetime,
+        bounds,
+    };
+
+    let Some(active) = keyboard_active else {
+        return;
+    };
+    let keyboard_shown = active && window.last_input_was_keyboard();
+    let was_shown = window.with_element_state(&id, |state: Option<TooltipFocusShown>, _| {
+        (
+            state.unwrap_or_default().0,
+            TooltipFocusShown(keyboard_shown),
+        )
+    });
+    if keyboard_shown == was_shown {
+        return;
+    }
+    // Not while prepainting: showing notifies the overlay, which is
+    // drawn in this same frame.
+    let trigger = trigger.clone();
+    let build = build_tooltip.clone();
+    window.defer(cx, move |window, cx| {
+        if keyboard_shown {
+            let show = (build, preferred_placement, Some(Duration::ZERO));
+            request_tooltip(&trigger.borrow(), Some(show), window, cx);
+        } else if hide_at_once {
+            hide_tooltip_now(&trigger.borrow(), window, cx);
+        } else {
+            request_tooltip(&trigger.borrow(), None, window, cx);
+        }
+    });
+}
+
+fn tooltip_overlay_for_trigger(
+    trigger: &TooltipTrigger,
+    show: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Entity<BaseTooltipOverlay>> {
+    let id = trigger.id.as_ref()?;
+    WindowState::tooltip_overlay_for_trigger(id, trigger.lifetime.clone(), show, window, cx)
+}
 
 /// Shows or hides the tooltip of the trigger last prepainted into `trigger`,
 /// if it may: only the trigger that owns the tooltip hides it.
@@ -332,17 +400,8 @@ fn request_tooltip(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let Some(id) = trigger.id.as_ref() else {
-        return;
-    };
     let bounds = trigger.bounds;
-    let Some(overlay) = WindowState::tooltip_overlay_for_trigger(
-        id,
-        trigger.lifetime.clone(),
-        show.is_some(),
-        window,
-        cx,
-    ) else {
+    let Some(overlay) = tooltip_overlay_for_trigger(trigger, show.is_some(), window, cx) else {
         return;
     };
     overlay.update(cx, |overlay: &mut BaseTooltipOverlay, cx| match show {
@@ -360,6 +419,15 @@ fn request_tooltip(
         }
         None => overlay.request_hide(window, cx),
     });
+}
+
+/// Hides the tooltip of `trigger` at once instead of after the pointer grace
+/// period, which only bridges the pointer moving between triggers.
+fn hide_tooltip_now(trigger: &TooltipTrigger, window: &mut Window, cx: &mut App) {
+    let Some(overlay) = tooltip_overlay_for_trigger(trigger, false, window, cx) else {
+        return;
+    };
+    overlay.update(cx, |overlay: &mut BaseTooltipOverlay, cx| overlay.hide(cx));
 }
 
 /// Gives a stateful element a tooltip shown through the window's tooltip
@@ -401,45 +469,23 @@ pub trait ManagedTooltipExt: StatefulInteractiveElement + crate::ElementExt + Si
         let trigger = Rc::new(RefCell::new(TooltipTrigger::default()));
         let trigger_writer = trigger.clone();
         let focus_handle = focus_handle.cloned();
-        let build_for_focus = build_tooltip.clone();
+        let build_for_prepaint = build_tooltip.clone();
 
         self.on_prepaint(move |bounds, window, cx| {
-            let id = window.with_global_id("managed-tooltip-trigger".into(), |id, _| id.clone());
-            // GPUI retains keyed element state for cached subtrees too, and
-            // drops it after a frame that no longer contains the trigger.
-            let lifetime = window.with_element_state(&id, |state: Option<TooltipLifetime>, _| {
-                let state = state.unwrap_or_default();
-                (Rc::downgrade(&state.0), state)
-            });
-            *trigger_writer.borrow_mut() = TooltipTrigger {
-                id: Some(id.clone()),
-                lifetime,
+            let keyboard_active = focus_handle
+                .as_ref()
+                .map(|focus_handle| focus_handle.is_focused(window));
+            prepaint_tooltip(
+                &trigger_writer,
+                "managed-tooltip-trigger",
+                keyboard_active,
+                false,
+                preferred_placement,
+                &build_for_prepaint,
                 bounds,
-            };
-
-            let Some(focus_handle) = focus_handle else {
-                return;
-            };
-            let keyboard_focused =
-                focus_handle.is_focused(window) && window.last_input_was_keyboard();
-            let was_shown =
-                window.with_element_state(&id, |state: Option<TooltipFocusShown>, _| {
-                    (
-                        state.unwrap_or_default().0,
-                        TooltipFocusShown(keyboard_focused),
-                    )
-                });
-            if keyboard_focused == was_shown {
-                return;
-            }
-            // Not while prepainting: showing notifies the overlay, which is
-            // drawn in this same frame.
-            let trigger = trigger_writer.clone();
-            window.defer(cx, move |window, cx| {
-                let show = keyboard_focused
-                    .then(|| (build_for_focus, preferred_placement, Some(Duration::ZERO)));
-                request_tooltip(&trigger.borrow(), show, window, cx);
-            });
+                window,
+                cx,
+            );
         })
         .on_hover({
             let trigger = trigger.clone();
@@ -469,6 +515,41 @@ pub trait ManagedTooltipExt: StatefulInteractiveElement + crate::ElementExt + Si
 
 impl<E: StatefulInteractiveElement + crate::ElementExt> ManagedTooltipExt for E {}
 
+/// Gives an element a tooltip shown through the window's tooltip overlay
+/// while `active` is true after keyboard input, for a trigger whose owner
+/// tracks the keyboard highlight itself, such as a menu row.
+///
+/// It does not show on pointer hover and takes no mouse handling: the
+/// trigger's own tooltip covers the pointer.
+pub(crate) trait KeyboardTooltipExt:
+    StatefulInteractiveElement + crate::ElementExt + Sized
+{
+    fn keyboard_tooltip(
+        self,
+        active: bool,
+        preferred_placement: Option<Placement>,
+        build_tooltip: impl Fn(&mut Window, &mut App) -> AnyView + 'static,
+    ) -> Self {
+        let build_tooltip: TooltipBuilder = Rc::new(build_tooltip);
+        let trigger = Rc::new(RefCell::new(TooltipTrigger::default()));
+        self.on_prepaint(move |bounds, window, cx| {
+            prepaint_tooltip(
+                &trigger,
+                "keyboard-tooltip-trigger",
+                Some(active),
+                true,
+                preferred_placement,
+                &build_tooltip,
+                bounds,
+                window,
+                cx,
+            );
+        })
+    }
+}
+
+impl<E: StatefulInteractiveElement + crate::ElementExt> KeyboardTooltipExt for E {}
+
 #[cfg(test)]
 mod tests {
     use std::{cell::Cell, rc::Rc, time::Duration};
@@ -480,7 +561,7 @@ mod tests {
         div, point, prelude::FluentBuilder as _, px,
     };
 
-    use super::{ManagedTooltipExt as _, SLIDE_DURATION};
+    use super::{KeyboardTooltipExt as _, ManagedTooltipExt as _, SLIDE_DURATION};
     use crate::Root;
 
     // Distinct scene markers let assertions observe retained tooltip output
@@ -1198,6 +1279,69 @@ mod tests {
         assert_eq!(start, long, "the switch shows the new width at once");
     }
 
+    struct HighlightedTooltip {
+        active: bool,
+    }
+
+    impl Render for HighlightedTooltip {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(
+                div()
+                    .id("trigger")
+                    .absolute()
+                    .left(px(10.))
+                    .top(px(10.))
+                    .w(px(100.))
+                    .h(px(30.))
+                    .keyboard_tooltip(self.active, None, |_, cx| {
+                        cx.new(|_| super::Tooltip::new("tip").bg(gpui::rgb(TOOLTIP_COLORS[0])))
+                            .into()
+                    }),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_keyboard_tooltip_hides_at_once_when_its_row_loses_the_highlight(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let view = cx.new(|_| HighlightedTooltip { active: false });
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), {
+                let view = view.clone();
+                move |window, cx| cx.new(|cx| Root::new(view.clone(), window, cx))
+            })
+        });
+        let window = cx.executor().block_test(window).unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        draw(&mut cx);
+
+        cx.simulate_keystrokes("shift");
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.active = true;
+                cx.notify();
+            });
+        });
+        draw(&mut cx);
+        cx.run_until_parked();
+        draw(&mut cx);
+        assert_tooltip_painted(&mut cx, 0, true);
+
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.active = false;
+                cx.notify();
+            });
+        });
+        draw(&mut cx);
+        cx.run_until_parked();
+        draw(&mut cx);
+        assert_tooltip_painted(&mut cx, 0, false);
+    }
+
     #[gpui::test]
     fn a_button_focused_from_the_keyboard_shows_its_tooltip_at_once(cx: &mut TestAppContext) {
         let (mut cx, _, builds) = open_buttons(cx, [true, false], Duration::from_millis(500));
@@ -1213,6 +1357,7 @@ mod tests {
         cx.update(|window, cx| window.blur(cx));
         draw(&mut cx);
         cx.run_until_parked();
+        assert_tooltip_painted(&mut cx, 0, true);
         wait(&mut cx);
         assert_tooltip_painted(&mut cx, 0, false);
     }

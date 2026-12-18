@@ -1,3 +1,4 @@
+use crate::tooltip::KeyboardTooltipExt as _;
 use crate::{ActiveTheme, Disableable, StyledExt, h_flex};
 use gpui::{
     AnyElement, AnyView, App, Background, ClickEvent, ElementId, InteractiveElement, IntoElement,
@@ -20,6 +21,7 @@ pub(crate) struct MenuItemElement {
     disabled: bool,
     danger: bool,
     selected: bool,
+    keyboard_selected: bool,
     checked: Option<bool>,
     on_click: Option<Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
     on_hover: Option<Box<dyn Fn(&bool, &mut Window, &mut App) + 'static>>,
@@ -40,6 +42,7 @@ impl MenuItemElement {
             disabled: false,
             danger: false,
             selected: false,
+            keyboard_selected: false,
             checked: None,
             on_click: None,
             on_hover: None,
@@ -51,6 +54,13 @@ impl MenuItemElement {
     /// Set ListItem as the selected item style.
     pub(crate) fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
+        self
+    }
+
+    /// Set whether the keyboard highlight is on the item, so its tooltip
+    /// shows as well as under the pointer.
+    pub(crate) fn keyboard_selected(mut self, selected: bool) -> Self {
+        self.keyboard_selected = selected;
         self
     }
 
@@ -137,6 +147,7 @@ impl ParentElement for MenuItemElement {
 
 impl RenderOnce for MenuItemElement {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let keyboard_selected = self.keyboard_selected;
         h_flex()
             .flex_row_dir(cx)
             .id(self.id)
@@ -167,7 +178,13 @@ impl RenderOnce for MenuItemElement {
                 this.on_hover(move |hovered, window, cx| (on_hover)(hovered, window, cx))
             })
             .when_some(self.tooltip, |this, build| {
+                let keyboard_build = build.clone();
                 this.tooltip(move |window, cx| build(window, cx))
+                    .keyboard_tooltip(
+                        keyboard_selected,
+                        Some(crate::Placement::Right),
+                        move |window, cx| keyboard_build(window, cx),
+                    )
             })
             .when(!self.disabled, |this| {
                 let (highlight_bg, highlight_fg): (Background, _) = if self.danger {
@@ -194,7 +211,9 @@ impl RenderOnce for MenuItemElement {
                     })
             })
             .when(self.disabled, |this| {
+                let highlight_bg: Background = cx.theme().tokens.accent.into();
                 this.text_color(cx.theme().muted_foreground)
+                    .when(self.selected, |this| this.bg(highlight_bg))
             })
             .children(self.children)
             .a11y_disabled(self.disabled)

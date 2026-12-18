@@ -50,6 +50,8 @@ pub enum PopupMenuItem {
         icon: Option<Icon>,
         label: SharedString,
         disabled: bool,
+        /// Why the item cannot be chosen, appended to its accessible name.
+        disabled_reason: Option<SharedString>,
         checked: bool,
         /// Destructive command: the label, icon, and highlight use the theme danger color.
         danger: bool,
@@ -66,6 +68,8 @@ pub enum PopupMenuItem {
         /// [`PopupMenuItem::accessibility_label`].
         accessibility_label: Option<SharedString>,
         disabled: bool,
+        /// Why the item cannot be chosen, appended to its accessible name.
+        disabled_reason: Option<SharedString>,
         checked: bool,
         action: Option<Box<dyn Action>>,
         render: Box<dyn Fn(&mut Window, &mut App) -> AnyElement + 'static>,
@@ -77,6 +81,8 @@ pub enum PopupMenuItem {
         icon: Option<Icon>,
         label: SharedString,
         disabled: bool,
+        /// Why the item cannot be chosen, appended to its accessible name.
+        disabled_reason: Option<SharedString>,
         menu: Entity<PopupMenu>,
         tooltip: Option<TooltipBuilder>,
     },
@@ -91,6 +97,7 @@ impl PopupMenuItem {
             icon: None,
             label: label.into(),
             disabled: false,
+            disabled_reason: None,
             checked: false,
             danger: false,
             action: None,
@@ -111,6 +118,7 @@ impl PopupMenuItem {
             icon: None,
             accessibility_label: None,
             disabled: false,
+            disabled_reason: None,
             checked: false,
             action: None,
             render: Box::new(move |window, cx| builder(window, cx).into_any_element()),
@@ -126,6 +134,7 @@ impl PopupMenuItem {
             icon: None,
             label: label.into(),
             disabled: false,
+            disabled_reason: None,
             menu,
             tooltip: None,
         }
@@ -214,6 +223,30 @@ impl PopupMenuItem {
         self
     }
 
+    /// Set why the item cannot be chosen, which assistive technology reads
+    /// after the item's label. Give the reason's visible tooltip with
+    /// [`Self::tooltip`].
+    ///
+    /// Only works for [`PopupMenuItem::Item`], [`PopupMenuItem::ElementItem`] and [`PopupMenuItem::Submenu`].
+    pub fn disabled_reason(mut self, reason: impl Into<SharedString>) -> Self {
+        let reason = Some(reason.into());
+        match &mut self {
+            PopupMenuItem::Item {
+                disabled_reason, ..
+            }
+            | PopupMenuItem::ElementItem {
+                disabled_reason, ..
+            }
+            | PopupMenuItem::Submenu {
+                disabled_reason, ..
+            } => {
+                *disabled_reason = reason;
+            }
+            _ => {}
+        }
+        self
+    }
+
     /// Set checked state for the menu item.
     ///
     /// NOTE: If `check_side` is [`Side::Left`], the icon will replace with a check icon.
@@ -270,6 +303,7 @@ impl PopupMenuItem {
             icon: None,
             label: label.into(),
             disabled: false,
+            disabled_reason: None,
             checked: false,
             danger: false,
             action: None,
@@ -322,6 +356,34 @@ impl PopupMenuItem {
             )
     }
 
+    /// Whether the arrow keys land on the item: a standard item or submenu,
+    /// enabled or disabled; an enabled custom row; or a disabled custom row
+    /// with an accessible label, an action, a handler, a reason or a tooltip.
+    /// Separators, labels and bare disabled custom notes are skipped.
+    #[inline]
+    fn is_navigable(&self) -> bool {
+        match self {
+            PopupMenuItem::Item { .. } | PopupMenuItem::Submenu { .. } => true,
+            PopupMenuItem::ElementItem {
+                disabled,
+                accessibility_label,
+                disabled_reason,
+                action,
+                handler,
+                tooltip,
+                ..
+            } => {
+                !*disabled
+                    || accessibility_label.is_some()
+                    || disabled_reason.is_some()
+                    || action.is_some()
+                    || handler.is_some()
+                    || tooltip.is_some()
+            }
+            _ => false,
+        }
+    }
+
     #[inline]
     fn is_separator(&self) -> bool {
         matches!(self, PopupMenuItem::Separator)
@@ -350,15 +412,30 @@ impl PopupMenuItem {
     }
 
     fn a11y_label(&self) -> Option<SharedString> {
-        match self {
-            PopupMenuItem::Item { label, .. }
-            | PopupMenuItem::Label(label)
-            | PopupMenuItem::Submenu { label, .. } => Some(label.clone()),
+        let (label, reason) = match self {
+            PopupMenuItem::Item {
+                label,
+                disabled_reason,
+                ..
+            }
+            | PopupMenuItem::Submenu {
+                label,
+                disabled_reason,
+                ..
+            } => (Some(label.clone()), disabled_reason.as_ref()),
+            PopupMenuItem::Label(label) => (Some(label.clone()), None),
             PopupMenuItem::ElementItem {
                 accessibility_label,
+                disabled_reason,
                 ..
-            } => accessibility_label.clone(),
-            PopupMenuItem::Separator => None,
+            } => (accessibility_label.clone(), disabled_reason.as_ref()),
+            PopupMenuItem::Separator => return None,
+        };
+        match (label, reason) {
+            (Some(label), Some(reason)) => Some(format!("{label}, {reason}").into()),
+            (Some(label), None) => Some(label),
+            (None, Some(reason)) => Some(reason.clone()),
+            (None, None) => None,
         }
     }
 }
@@ -949,7 +1026,11 @@ impl PopupMenu {
         if let Some(ix) = self.selected_index {
             if let Some(item) = self.menu_items.get(ix) {
                 return match item {
-                    PopupMenuItem::Submenu { menu, .. } => Some(menu.clone()),
+                    PopupMenuItem::Submenu {
+                        disabled: false,
+                        menu,
+                        ..
+                    } => Some(menu.clone()),
                     _ => None,
                 };
             }
@@ -968,11 +1049,11 @@ impl PopupMenu {
         self.menu_items.iter().any(PopupMenuItem::is_clickable)
     }
 
-    fn clickable_menu_items(&self) -> impl Iterator<Item = (usize, &PopupMenuItem)> {
+    fn navigable_menu_items(&self) -> impl Iterator<Item = (usize, &PopupMenuItem)> {
         self.menu_items
             .iter()
             .enumerate()
-            .filter(|(_, item)| item.is_clickable())
+            .filter(|(_, item)| item.is_navigable())
     }
 
     fn on_click(
@@ -1120,14 +1201,14 @@ impl PopupMenu {
             .iter()
             .enumerate()
             .rev()
-            .find(|(i, item)| *i < ix && item.is_clickable())
+            .find(|(i, item)| *i < ix && item.is_navigable())
         {
             self.set_selected_index(prev_ix, cx);
             return;
         }
 
-        let last_clickable_ix = self.clickable_menu_items().last().map(|(ix, _)| ix);
-        if let Some(ix) = last_clickable_ix {
+        let last_navigable_ix = self.navigable_menu_items().last().map(|(ix, _)| ix);
+        if let Some(ix) = last_navigable_ix {
             self.set_selected_index(ix, cx);
         }
     }
@@ -1135,8 +1216,8 @@ impl PopupMenu {
     fn select_down(&mut self, _: &SelectDown, _: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
         let Some(ix) = self.selected_index else {
-            let first_clickable_ix = self.clickable_menu_items().next().map(|(ix, _)| ix);
-            if let Some(ix) = first_clickable_ix {
+            let first_navigable_ix = self.navigable_menu_items().next().map(|(ix, _)| ix);
+            if let Some(ix) = first_navigable_ix {
                 self.set_selected_index(ix, cx);
             }
             return;
@@ -1146,14 +1227,14 @@ impl PopupMenu {
             .menu_items
             .iter()
             .enumerate()
-            .find(|(i, item)| *i > ix && item.is_clickable())
+            .find(|(i, item)| *i > ix && item.is_navigable())
         {
             self.set_selected_index(next_ix, cx);
             return;
         }
 
-        let first_clickable_ix = self.clickable_menu_items().next().map(|(ix, _)| ix);
-        if let Some(ix) = first_clickable_ix {
+        let first_navigable_ix = self.navigable_menu_items().next().map(|(ix, _)| ix);
+        if let Some(ix) = first_navigable_ix {
             self.set_selected_index(ix, cx);
         }
     }
@@ -1204,8 +1285,8 @@ impl PopupMenu {
         if let Some(active_submenu) = self.active_submenu() {
             // Focus the submenu, so that can be handle the action.
             active_submenu.update(cx, |view, cx| {
-                let first_clickable_ix = view.clickable_menu_items().next().map(|(ix, _)| ix);
-                if let Some(ix) = first_clickable_ix {
+                let first_navigable_ix = view.navigable_menu_items().next().map(|(ix, _)| ix);
+                if let Some(ix) = first_navigable_ix {
                     view.set_selected_index(ix, cx);
                 } else {
                     view.set_highlight(None, cx);
@@ -1411,6 +1492,8 @@ impl PopupMenu {
         let rem_size = window.rem_size();
 
         let is_submenu = matches!(item, PopupMenuItem::Submenu { .. });
+        let clickable = item.is_clickable();
+        let keyboard_selected = selected && self.focus_handle.is_focused(window);
 
         // The theme's heights are rems, so they follow the window's text size
         // like the kit's own.
@@ -1430,8 +1513,9 @@ impl PopupMenu {
             .rounded(radius)
             .items_center()
             .selected(selected)
+            .keyboard_selected(keyboard_selected)
             .on_hover(cx.listener(move |this, hovered, window, cx| {
-                if *hovered {
+                if *hovered && clickable {
                     // Pointing elsewhere closes the open submenu; take back
                     // the focus the keyboard may have moved into it.
                     if this.selected_index != Some(ix)
@@ -1666,7 +1750,7 @@ impl PopupMenu {
                                 ),
                         ),
                 )
-                .when(selected, |this| {
+                .when(selected && !disabled, |this| {
                     let menu = menu.clone();
                     let (corner, anchor) = submenu_attachment(LayoutDirection::global(cx).is_rtl());
                     // Built once the item is placed and attached to it, with no
@@ -2057,6 +2141,134 @@ mod tests {
         assert!(builds.get() > 0, "the disabled item's tooltip is built");
     }
 
+    const TOOLTIP_MARK: u32 = 0x7a135e;
+
+    #[gpui::test]
+    fn a_disabled_item_keyboard_highlight_shows_its_reason_and_does_nothing(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::cell::Cell;
+
+        use gpui::{Context, ElementId, Render, VisualTestContext};
+        use gpui_base::test_support::find;
+
+        use crate::Root;
+
+        struct MenuHost {
+            menu: Entity<PopupMenu>,
+        }
+
+        impl Render for MenuHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(self.menu.clone())
+            }
+        }
+
+        cx.update(|cx| {
+            crate::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let refused = Rc::new(Cell::new(false));
+        let enabled_chose = Rc::new(Cell::new(false));
+        let builds = Rc::new(Cell::new(0usize));
+        let menu = cx.new({
+            let refused = refused.clone();
+            let enabled_chose = enabled_chose.clone();
+            let builds = builds.clone();
+            move |cx| {
+                PopupMenu::new(cx)
+                    .item(
+                        PopupMenuItem::new("Squash")
+                            .disabled(true)
+                            .disabled_reason("Cannot rebase across a merge commit")
+                            .tooltip({
+                                let builds = builds.clone();
+                                move |_, cx| {
+                                    builds.set(builds.get() + 1);
+                                    cx.new(|_| {
+                                        crate::tooltip::Tooltip::new(
+                                            "Cannot rebase across a merge commit",
+                                        )
+                                        .bg(gpui::rgb(TOOLTIP_MARK))
+                                    })
+                                    .into()
+                                }
+                            })
+                            .on_click({
+                                let refused = refused.clone();
+                                move |_, _, _| refused.set(true)
+                            }),
+                    )
+                    .item(PopupMenuItem::new("Uncommit").on_click({
+                        let enabled_chose = enabled_chose.clone();
+                        move |_, _, _| enabled_chose.set(true)
+                    }))
+            }
+        });
+        let window = cx.update(|cx| {
+            let menu = menu.clone();
+            cx.open_window(Default::default(), move |window, cx| {
+                let host = cx.new(|_| MenuHost { menu });
+                cx.new(|cx| Root::new(host, window, cx))
+            })
+        });
+        let window = cx.foreground_executor().block_test(window).unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| {
+            let focus_handle = menu.read(cx).focus_handle.clone();
+            focus_handle.focus(window, cx);
+            window.draw(cx).clear(cx);
+        });
+
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        assert_eq!(
+            menu.read_with(&cx, |menu, _| menu.selected_index),
+            Some(0),
+            "the arrow key lands on the disabled row"
+        );
+        let label = cx.update(|window, _| {
+            find(window, &[], &ElementId::from(0usize))
+                .expect("the disabled row is drawn")
+                .label()
+                .unwrap_or_default()
+                .to_string()
+        });
+        assert_eq!(label, "Squash, Cannot rebase across a merge commit");
+        assert!(builds.get() > 0, "the refusal tooltip is built");
+        let painted = cx.update(|window, _| {
+            let mark: gpui::Background = gpui::rgb(TOOLTIP_MARK).into();
+            window
+                .painted_quads()
+                .iter()
+                .any(|quad| quad.background == mark)
+        });
+        assert!(
+            painted,
+            "the refusal tooltip shows for the keyboard highlight"
+        );
+
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(!refused.get(), "Enter on a disabled row does nothing");
+        assert!(!enabled_chose.get());
+
+        let center = cx.update(|window, _| {
+            find(window, &[], &ElementId::from(0usize))
+                .expect("the disabled row is drawn")
+                .bounds()
+                .center()
+        });
+        cx.simulate_click(center, Default::default());
+        cx.run_until_parked();
+        assert!(!refused.get(), "a click on a disabled row does nothing");
+        assert!(!enabled_chose.get());
+    }
+
     #[gpui::test]
     fn custom_menu_item_preserves_mouse_event(cx: &mut gpui::TestAppContext) {
         use gpui::{Modifiers, MouseButton, MouseUpEvent};
@@ -2127,6 +2339,13 @@ mod tests {
                 .accessibility_label("Custom")
                 .a11y_label(),
             Some("Custom".into())
+        );
+        assert_eq!(
+            PopupMenuItem::new("Squash")
+                .disabled(true)
+                .disabled_reason("Cannot rebase across a merge commit")
+                .a11y_label(),
+            Some("Squash, Cannot rebase across a merge commit".into())
         );
     }
 
@@ -2486,6 +2705,38 @@ mod tests {
                 Highlight(Some(2)),
                 Highlight(None),
             ]
+        );
+    }
+
+    #[gpui::test]
+    fn arrow_keys_skip_a_disabled_element_note(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let (menu, cx) = cx.add_window_view(|_, cx| {
+            PopupMenu::new(cx)
+                .item(PopupMenuItem::new("One"))
+                .item(PopupMenuItem::element(|_, _| div().h(px(20.))).disabled(true))
+                .item(
+                    PopupMenuItem::element(|_, _| div().h(px(20.)))
+                        .disabled(true)
+                        .tooltip(|_, cx| cx.new(|_| gpui::Empty).into()),
+                )
+                .item(PopupMenuItem::new("Last"))
+        });
+        cx.update(|window, cx| {
+            let focus_handle = menu.read(cx).focus_handle.clone();
+            focus_handle.focus(window, cx);
+            window.draw(cx).clear(cx);
+        });
+
+        let mut walked = Vec::new();
+        for _ in 0..5 {
+            cx.simulate_keystrokes("down");
+            walked.push(menu.read_with(cx, |menu, _| menu.selected_index));
+        }
+        assert_eq!(
+            walked,
+            [Some(0), Some(2), Some(3), Some(0), Some(2)],
+            "the arrow keys skip the disabled note but land on the refusal"
         );
     }
 }
