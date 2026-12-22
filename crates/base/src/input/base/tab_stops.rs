@@ -139,7 +139,7 @@ fn expanded_layout(layout: &LineLayout, text: &str, stop: Pixels) -> Option<Line
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{FontId, GlyphId, point};
+    use gpui::{FontId, GlyphId, ShapedGlyphs, point};
 
     /// A line where every byte is one glyph `advance` wide, except tabs,
     /// which are `tab_advance` wide.
@@ -273,10 +273,12 @@ mod tests {
     fn tab_stops_cross_shaped_runs_and_multibyte_characters() {
         let text = "é\t中\t\tz\t";
         let mut shaped = layout(text, 10., 28.);
-        let remaining = shaped.runs[0].glyphs.split_off(3);
+        let mut glyphs = std::mem::take(&mut shaped.runs[0].glyphs).into_vec();
+        let remaining = glyphs.split_off(3);
+        shaped.runs[0].glyphs = ShapedGlyphs::from_vec(glyphs);
         shaped.runs.push(ShapedRun {
             font_id: FontId(1),
-            glyphs: remaining,
+            glyphs: ShapedGlyphs::from_vec(remaining),
         });
 
         let expanded = expanded_layout(&shaped, text, px(40.)).unwrap();

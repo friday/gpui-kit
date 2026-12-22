@@ -1254,7 +1254,7 @@ mod tests {
                 }
             })
         });
-        let window = cx.executor().block_test(window).unwrap();
+        let window = cx.foreground_executor().block_test(window).unwrap();
         let editor = editor_slot.take();
         let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
         cx.update(|window, cx| {
@@ -1655,7 +1655,7 @@ mod tests {
                 }
             })
         });
-        let window = cx.executor().block_test(window).unwrap();
+        let window = cx.foreground_executor().block_test(window).unwrap();
         let editor = editor_slot.take();
         let input = input_slot.take();
         let other_focus = other_focus_slot.take();
@@ -1739,7 +1739,7 @@ mod tests {
                 }
             })
         });
-        let window = cx.executor().block_test(window).unwrap();
+        let window = cx.foreground_executor().block_test(window).unwrap();
         let input = input_slot.take();
         let other_focus = other_focus_slot.take();
         let probe_entity = probe_entity_slot.take();

@@ -2652,7 +2652,7 @@ pub(super) mod test_draw {
 pub(super) mod test_fonts {
     use gpui::{
         Bounds, DevicePixels, Font, FontId, FontMetrics, FontRun, FontWeight, GlyphId, LineLayout,
-        Pixels, PlatformTextSystem, RenderGlyphParams, ShapedGlyph, ShapedRun, Size,
+        Pixels, PlatformTextSystem, RenderGlyphParams, ShapedGlyph, ShapedGlyphs, ShapedRun, Size,
         TextRenderingMode, point, px, size,
     };
     use std::{
@@ -2835,7 +2835,7 @@ pub(super) mod test_fonts {
             for run in runs {
                 let run_text = &text[run_start..run_start + run.len];
                 let advance = font_size * (Self::advance_units(run.font_id) / UNITS_PER_EM);
-                let mut glyphs = Vec::new();
+                let mut glyphs = ShapedGlyphs::default();
                 for (ix, ch) in run_text.char_indices() {
                     if run_start + ix > 0 {
                         position -= kerning;
