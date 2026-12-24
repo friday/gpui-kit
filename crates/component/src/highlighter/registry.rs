@@ -13,6 +13,7 @@ use std::{
 
 use anyhow::Result;
 
+use super::kept_queries::KeptQueries;
 use crate::{ActiveTheme, DEFAULT_THEME_COLORS, ThemeMode, highlighter::languages};
 
 pub(super) const HIGHLIGHT_NAMES: [&str; 41] = [
@@ -546,6 +547,7 @@ pub struct LanguageRegistry {
     parser_factories: Mutex<HashMap<SharedString, LanguageParserFactory>>,
     /// Bumped by every registration; see [`Self::generation`].
     generation: AtomicU64,
+    kept_queries: KeptQueries,
 }
 
 impl LanguageRegistry {
@@ -558,6 +560,7 @@ impl LanguageRegistry {
             ),
             parser_factories: Mutex::new(HashMap::new()),
             generation: AtomicU64::new(0),
+            kept_queries: KeptQueries::default(),
         }
     }
 
@@ -607,6 +610,11 @@ impl LanguageRegistry {
     /// they could not resolve before may now resolve.
     pub(crate) fn generation(&self) -> u64 {
         self.generation.load(Ordering::Relaxed)
+    }
+
+    /// The queries compiled for the languages registered here.
+    pub(super) fn kept_queries(&self) -> &KeptQueries {
+        &self.kept_queries
     }
 
     /// Returns a fresh parser and grammar for `name`, preferring a registered
@@ -692,6 +700,7 @@ mod tests {
             languages: std::sync::Mutex::new(std::collections::HashMap::new()),
             parser_factories: std::sync::Mutex::new(std::collections::HashMap::new()),
             generation: std::sync::atomic::AtomicU64::new(0),
+            kept_queries: Default::default(),
         };
         registry.register("json", &GrammarConfig::plain("canonical"));
         assert_eq!(registry.language("jsonc").unwrap().name, "canonical");
@@ -716,6 +725,7 @@ mod tests {
             languages: std::sync::Mutex::new(std::collections::HashMap::new()),
             parser_factories: std::sync::Mutex::new(std::collections::HashMap::new()),
             generation: std::sync::atomic::AtomicU64::new(0),
+            kept_queries: Default::default(),
         };
         registry.register("typescript", &GrammarConfig::plain("typescript"));
         assert!(registry.language("ts").is_none());

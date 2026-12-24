@@ -1,6 +1,7 @@
 #[cfg(test)]
 use crate::highlighter::HighlightTheme;
-use crate::highlighter::LanguageRegistry;
+use crate::highlighter::kept_queries::HighlighterQueries;
+use crate::highlighter::{LanguageConfig, LanguageRegistry};
 
 use anyhow::{Context, Result, anyhow};
 use gpui::{HighlightStyle, SharedString};
@@ -44,7 +45,7 @@ const MAX_SCRATCH_CAPTURES: usize = 16 * 1024;
 
 /// A compiled tree-sitter highlight query with pre-interned capture names and
 /// per-pattern metadata, shared across injection layers of the same language.
-struct CompiledHighlightQuery {
+pub(super) struct CompiledHighlightQuery {
     query: Query,
     capture_names: Vec<SharedString>,
     allow_overlap_patterns: Vec<bool>,
@@ -118,7 +119,7 @@ impl StyleScratch {
 #[allow(unused)]
 pub struct SyntaxHighlighter {
     language: SharedString,
-    query: Option<Query>,
+    query: Option<Arc<Query>>,
     /// Pre-interned capture names for `query`, avoiding per-token string
     /// allocations in `match_styles` / `capture_names`.
     capture_names: Vec<SharedString>,
@@ -677,6 +678,7 @@ impl SyntaxHighlighter {
     ///
     /// https://github.com/tree-sitter/tree-sitter/blob/v0.26.8/crates/highlight/src/highlight.rs#L339
     fn build_for_language(lang: &str) -> Result<Self> {
+        let generation = LanguageRegistry::singleton().generation();
         let Some(config) = LanguageRegistry::singleton().language(&lang) else {
             return Err(anyhow!(
                 "language {:?} is not registered in `LanguageRegistry`",
@@ -696,43 +698,16 @@ impl SyntaxHighlighter {
             .set_language(&grammar)
             .context("parse set_language")?;
 
-        // Concatenate the query strings, keeping track of the start offset of each section.
-        let mut query_source = String::new();
-        query_source.push_str(&config.injections);
-        let locals_query_offset = query_source.len();
-        query_source.push_str(&config.locals);
-        let highlights_query_offset = query_source.len();
-        query_source.push_str(&config.highlights);
-
-        // Construct a single query by concatenating the three query strings, but record the
-        // range of pattern indices that belong to each individual string.
-        let mut query = Query::new(&grammar, &query_source).context("new query")?;
-
-        let mut locals_pattern_index = 0;
-        let mut highlights_pattern_index = 0;
-        for i in 0..(query.pattern_count()) {
-            let pattern_offset = query.start_byte_for_pattern(i);
-            if pattern_offset < highlights_query_offset {
-                if pattern_offset < highlights_query_offset {
-                    highlights_pattern_index += 1;
-                }
-                if pattern_offset < locals_query_offset {
-                    locals_pattern_index += 1;
-                }
+        let kept = &LanguageRegistry::singleton().kept_queries().of_highlighters;
+        let queries = match kept.get(&config.name, generation) {
+            Some(queries) => queries,
+            None => {
+                let queries = Self::compile_queries(&grammar, &config)?;
+                kept.keep(config.name.clone(), generation, queries)
             }
-        }
-
-        let injections_query = if !config.injections.is_empty() {
-            Query::new(&grammar, &config.injections).ok().map(Arc::new)
-        } else {
-            None
         };
-
-        // Injection layers are computed separately during parsing, so do not
-        // emit injection captures from the main highlight query.
-        for pattern_index in 0..locals_pattern_index {
-            query.disable_pattern(pattern_index);
-        }
+        let query = queries.query.clone();
+        let injections_query = queries.injections_query.clone();
 
         // Find all of the highlighting patterns that are disabled for nodes that
         // have been identified as local variables.
@@ -781,13 +756,13 @@ impl SyntaxHighlighter {
             .collect();
 
         Ok(Self {
-            language: config.name.clone(),
+            language: config.name,
             query: Some(query),
             capture_names,
             injections_query,
 
-            locals_pattern_index,
-            highlights_pattern_index,
+            locals_pattern_index: queries.locals_pattern_index,
+            highlights_pattern_index: queries.highlights_pattern_index,
             non_local_variable_patterns,
             injection_content_capture_index,
             injection_language_capture_index,
@@ -803,6 +778,57 @@ impl SyntaxHighlighter {
             deferred_injection_timeout: None,
             generation: AtomicU64::new(0),
             scratch: Mutex::default(),
+        })
+    }
+
+    /// Compile the queries of a language, the slow part of building its highlighter.
+    fn compile_queries(
+        grammar: &tree_sitter::Language,
+        config: &LanguageConfig,
+    ) -> Result<HighlighterQueries> {
+        // Concatenate the query strings, keeping track of the start offset of each section.
+        let mut query_source = String::new();
+        query_source.push_str(&config.injections);
+        let locals_query_offset = query_source.len();
+        query_source.push_str(&config.locals);
+        let highlights_query_offset = query_source.len();
+        query_source.push_str(&config.highlights);
+
+        // Construct a single query by concatenating the three query strings, but record the
+        // range of pattern indices that belong to each individual string.
+        let mut query = Query::new(grammar, &query_source).context("new query")?;
+
+        let mut locals_pattern_index = 0;
+        let mut highlights_pattern_index = 0;
+        for i in 0..(query.pattern_count()) {
+            let pattern_offset = query.start_byte_for_pattern(i);
+            if pattern_offset < highlights_query_offset {
+                if pattern_offset < highlights_query_offset {
+                    highlights_pattern_index += 1;
+                }
+                if pattern_offset < locals_query_offset {
+                    locals_pattern_index += 1;
+                }
+            }
+        }
+
+        let injections_query = if !config.injections.is_empty() {
+            Query::new(grammar, &config.injections).ok().map(Arc::new)
+        } else {
+            None
+        };
+
+        // Injection layers are computed separately during parsing, so do not
+        // emit injection captures from the main highlight query.
+        for pattern_index in 0..locals_pattern_index {
+            query.disable_pattern(pattern_index);
+        }
+
+        Ok(HighlighterQueries {
+            query: Arc::new(query),
+            injections_query,
+            locals_pattern_index,
+            highlights_pattern_index,
         })
     }
 
@@ -1094,21 +1120,30 @@ impl SyntaxHighlighter {
             language_name: &str,
             query_cache: &mut HashMap<SharedString, Arc<CompiledHighlightQuery>>,
         ) -> Option<(SharedString, Arc<CompiledHighlightQuery>)> {
-            let config = LanguageRegistry::singleton().language(language_name)?;
+            let registry = LanguageRegistry::singleton();
+            let generation = registry.generation();
+            let config = registry.language(language_name)?;
             if let Some(query) = query_cache.get(&config.name) {
                 return Some((config.name, query.clone()));
             }
 
-            let grammar = LanguageRegistry::singleton().grammar(language_name).ok()?;
-            let query = match Query::new(&grammar, &config.highlights) {
-                Ok(query) => Arc::new(CompiledHighlightQuery::new(query)),
-                Err(error) => {
-                    tracing::error!(
-                        "failed to build injection query for {:?}: {:?}",
-                        config.name,
-                        error
-                    );
-                    return None;
+            let kept = &registry.kept_queries().of_injections;
+            let query = match kept.get(&config.name, generation) {
+                Some(query) => query,
+                None => {
+                    let grammar = registry.grammar(language_name).ok()?;
+                    let query = match Query::new(&grammar, &config.highlights) {
+                        Ok(query) => CompiledHighlightQuery::new(query),
+                        Err(error) => {
+                            tracing::error!(
+                                "failed to build injection query for {:?}: {:?}",
+                                config.name,
+                                error
+                            );
+                            return None;
+                        }
+                    };
+                    kept.keep(config.name.clone(), generation, query)
                 }
             };
             query_cache.insert(config.name.clone(), query.clone());
@@ -1160,9 +1195,8 @@ impl SyntaxHighlighter {
             .filter(|layer| layer.combined)
             .map(|layer| (layer.language_name.clone(), &layer.tree))
             .collect();
-        // Query objects are relatively expensive. Reuse one Arc per language
-        // from the previous parse and compile only languages present in this
-        // document, rather than eagerly retaining every registered grammar.
+        // Only languages present in this document are compiled, rather than
+        // every registered grammar.
         let mut highlight_queries: HashMap<SharedString, Arc<CompiledHighlightQuery>> = data
             .old_layers
             .iter()
@@ -2081,6 +2115,39 @@ mod tests {
         let mut style = HighlightStyle::default();
         style.color = Some(color);
         style
+    }
+
+    #[cfg(feature = "tree-sitter-rust")]
+    #[test]
+    fn highlighters_of_one_language_share_their_compiled_rules() {
+        let registry = LanguageRegistry::singleton();
+        // Rust is colored inside its own macros, so the text has an injected layer.
+        let text = Rope::from("fn main() { println!(\"{}\", 1 + 2); }");
+        let build = || {
+            let mut highlighter = SyntaxHighlighter::new("rust");
+            highlighter.update(None, &text, None);
+            highlighter
+        };
+        loop {
+            let generation = registry.generation();
+            let (first, second) = (build(), build());
+            // Another test may register a language meanwhile, which compiles them again.
+            if registry.generation() != generation {
+                continue;
+            }
+            let shared = |a: &Option<Arc<Query>>, b: &Option<Arc<Query>>| {
+                Arc::ptr_eq(a.as_ref().unwrap(), b.as_ref().unwrap())
+            };
+            assert!(shared(&first.query, &second.query));
+            assert!(shared(&first.injections_query, &second.injections_query));
+            let layer_query = |highlighter: &SyntaxHighlighter| -> Arc<CompiledHighlightQuery> {
+                lock(&highlighter.injection_layers)[0]
+                    .highlight_query
+                    .clone()
+            };
+            assert!(Arc::ptr_eq(&layer_query(&first), &layer_query(&second)));
+            break;
+        }
     }
 
     #[test]
