@@ -9,6 +9,8 @@ mod tests;
 thread_local! {
     /// Actual glyph-measurement passes distinguish cache reuse from visually identical recomputation.
     pub(super) static MEASURED_LINES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Pieces of text shaped in the weights and styles of their font spans.
+    pub(super) static STYLED_SHAPES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// How far past the wrap width a row may read when deciding what fits.

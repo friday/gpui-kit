@@ -156,6 +156,20 @@ fn monospace_wrap(
     widths: &MonospaceWidths,
     mut shaped: impl FnMut(&str) -> Pixels,
 ) -> MeasuredWrap {
+    monospace_wrap_ranges(text, width, wrapping_indent, scratch, widths, |range| {
+        shaped(&text[range])
+    })
+}
+
+/// The lookup behind [`monospace_wrap`], shaping byte ranges of `text` past the table.
+fn monospace_wrap_ranges(
+    text: &str,
+    width: Pixels,
+    wrapping_indent: WrappingIndent,
+    scratch: &mut WrapScratch,
+    widths: &MonospaceWidths,
+    mut shaped: impl FnMut(Range<usize>) -> Pixels,
+) -> MeasuredWrap {
     if text.is_empty() {
         return MeasuredWrap::unbroken(WidthRange::all());
     }
@@ -166,8 +180,8 @@ fn monospace_wrap(
         valid_widths.fits(line_width, width, px(0.));
         return MeasuredWrap::unbroken(valid_widths);
     }
-    measured_wrap(text, width, wrapping_indent, scratch, |text| {
-        widths.width(text.len()).unwrap_or_else(|| shaped(text))
+    measured_wrap_ranges(text, width, wrapping_indent, scratch, |range| {
+        widths.width(range.len()).unwrap_or_else(|| shaped(range))
     })
 }
 
@@ -992,7 +1006,7 @@ impl TextWrapper {
         let font_size = self.font_size;
         let wrapping_indent = self.wrapping_indent;
         let tab_stop = tab_stop_width(&text_system, &font, font_size, self.tab_size);
-        let layout = |text: &str| {
+        let layout = |text: &str, font: &Font| {
             text_system.layout_line(
                 text,
                 font_size,
@@ -1007,9 +1021,13 @@ impl TextWrapper {
                 None,
             )
         };
-        let shaped = |text: &str| expanded_width(&layout(text), text, tab_stop);
+        let shaped_in =
+            |text: &str, font: &Font| expanded_width(&layout(text, font), text, tab_stop);
+        let shaped = |text: &str| shaped_in(text, &font);
         // `text` starts at buffer offset `start` and is drawn in `spans` where they cover it.
         let styled = |text: &str, start: usize, spans: &[FontSpan]| {
+            #[cfg(test)]
+            wrap_width::STYLED_SHAPES.with(|count| count.set(count.get() + 1));
             let mut runs = Vec::with_capacity(spans.len() * 2 + 1);
             let mut offset = 0;
             let mut run = |len: usize, font: Font| {
@@ -1039,13 +1057,14 @@ impl TextWrapper {
             expanded_width(&layout, text, tab_stop)
         };
         let cached = |text: &str| measurements.borrow_mut().measure(text, || shaped(text));
-        let glyph_starts = |text: &str| {
-            let layout = layout(text);
+        let glyph_starts_in = |text: &str, font: &Font| {
+            let layout = layout(text, font);
             let glyphs = layout.runs.iter().flat_map(|run| &run.glyphs);
             let mut starts: Vec<Pixels> = glyphs.map(|glyph| glyph.position.x).collect();
             starts.push(layout.width);
             starts
         };
+        let glyph_starts = |text: &str| glyph_starts_in(text, &font);
         // Only wrapping measures text, so an unwrapped editor never pays for the detection.
         let monospace = if self.wrap_width.is_some() {
             if self.monospace.is_none() {
@@ -1061,6 +1080,29 @@ impl TextWrapper {
         } else {
             None
         };
+        // Each weight and style in the spans, and whether it is as wide as the wrapper's font,
+        // as the italic of a monospace font normally is.
+        let mut span_fonts: Vec<(Option<FontWeight>, Option<FontStyle>, bool)> = Vec::new();
+        if let Some(monospace) = &monospace {
+            for span in spans.iter() {
+                if span_fonts
+                    .iter()
+                    .any(|&(weight, style, _)| (weight, style) == (span.weight, span.style))
+                {
+                    continue;
+                }
+                let span_font = span.font(&font);
+                let widths = MonospaceWidths::cached(
+                    &span_font,
+                    font_size,
+                    |text| glyph_starts_in(text, &span_font),
+                    |text| shaped_in(text, &span_font),
+                    cx,
+                );
+                let same_widths = widths.as_ref() == Some(monospace);
+                span_fonts.push((span.weight, span.style, same_widths));
+            }
+        }
         let mut scratch = std::mem::take(&mut self.scratch);
         let mut char_widths = std::mem::take(&mut self.char_widths);
         #[cfg(test)]
@@ -1098,49 +1140,60 @@ impl TextWrapper {
             if !has_elements {
                 // A line drawn partly in another weight or style, or with inlays between its
                 // characters, is measured as drawn. The shortcuts below, and the cache, know
-                // only the wrapper's font and the text.
+                // only the wrapper's font and the text. The monospace table still holds where
+                // every weight and style in the line has the same one.
                 let line_end = line_start + line_str.len();
                 let first = spans.partition_point(|span| span.range.end <= line_start);
                 let last = spans.partition_point(|span| span.range.start < line_end);
                 let line_spans = &spans[first..last.max(first)];
                 if (!line_spans.is_empty() || !inlays.is_empty()) && !line_str.is_empty() {
+                    let drawn = |range: Range<usize>| {
+                        // The text between two inlays is drawn as its own piece, with its own
+                        // tab stops. An inlay at a wrap boundary starts the next row.
+                        let mut width = px(0.);
+                        let mut start = range.start;
+                        for &(at, inlay_width) in &inlays {
+                            if at < range.start {
+                                continue;
+                            }
+                            if at > range.end || (at == range.end && at < line_str.len()) {
+                                break;
+                            }
+                            if start < at {
+                                width +=
+                                    styled(&line_str[start..at], line_start + start, line_spans);
+                                start = at;
+                            }
+                            width += inlay_width;
+                        }
+                        if start < range.end {
+                            width +=
+                                styled(&line_str[start..range.end], line_start + start, line_spans);
+                        }
+                        width
+                    };
+                    if let Some(monospace) = &monospace
+                        && inlays.is_empty()
+                        && line_spans
+                            .iter()
+                            .all(|span| span_fonts.contains(&(span.weight, span.style, true)))
+                        && is_printable_ascii(line_str)
+                    {
+                        return monospace_wrap_ranges(
+                            line_str,
+                            wrap_width,
+                            wrapping_indent,
+                            &mut scratch,
+                            monospace,
+                            drawn,
+                        );
+                    }
                     return measured_wrap_ranges(
                         line_str,
                         wrap_width,
                         wrapping_indent,
                         &mut scratch,
-                        |range| {
-                            // The text between two inlays is drawn as its own piece, with
-                            // its own tab stops. An inlay at a wrap boundary starts the next
-                            // row.
-                            let mut width = px(0.);
-                            let mut start = range.start;
-                            for &(at, inlay_width) in &inlays {
-                                if at < range.start {
-                                    continue;
-                                }
-                                if at > range.end || (at == range.end && at < line_str.len()) {
-                                    break;
-                                }
-                                if start < at {
-                                    width += styled(
-                                        &line_str[start..at],
-                                        line_start + start,
-                                        line_spans,
-                                    );
-                                    start = at;
-                                }
-                                width += inlay_width;
-                            }
-                            if start < range.end {
-                                width += styled(
-                                    &line_str[start..range.end],
-                                    line_start + start,
-                                    line_spans,
-                                );
-                            }
-                            width
-                        },
+                        drawn,
                     );
                 }
                 if let Some(monospace) = &monospace

@@ -3,14 +3,14 @@
 use super::super::char_widths::CharWidths;
 use super::super::monospace::MonospaceWidths;
 use super::super::{
-    GraphemeEnds, TextWrapper, WrapScratch, WrappingIndent, fast_wrap, measured_wrap,
+    FontSpan, GraphemeEnds, TextWrapper, WrapScratch, WrappingIndent, fast_wrap, measured_wrap,
     measured_wrap_boundaries, monospace_wrap,
 };
 use super::*;
 use crate::input::RopeExt as _;
-use gpui::{App, TestAppContext, font};
+use gpui::{App, FontStyle, TestAppContext, font};
 use ropey::Rope;
-use std::ops::Range;
+use std::{ops::Range, rc::Rc};
 use unicode_segmentation::UnicodeSegmentation as _;
 
 /// Deterministic fractional glyph widths include multibyte graphemes and contextual ligatures.
@@ -869,5 +869,44 @@ fn text_replaced_before_the_first_layout_drops_rows_wrapped_for_the_old_text(
                 "row {row}"
             );
         }
+    });
+}
+
+#[gpui::test]
+fn italic_text_as_wide_as_the_upright_is_wrapped_without_shaping_it(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let line = "    let total = items.iter().map(|item| item.price).sum::<u32>();\n";
+        let text = Rope::from(line.repeat(200));
+        let mut wrapper = TextWrapper::new(font("test"), px(14.), Some(px(240.)));
+        wrapper.prepare_if_need(&text, cx);
+        let upright = rows(&wrapper);
+        assert!(upright[0].2.len() > 1, "the lines wrap");
+
+        let italic = FontSpan {
+            range: 0..text.len(),
+            weight: None,
+            style: Some(FontStyle::Italic),
+        };
+        STYLED_SHAPES.set(0);
+        wrapper.set_font_spans(Rc::from([italic]), cx);
+        assert_eq!(rows(&wrapper), upright);
+        assert_eq!(STYLED_SHAPES.get(), 0);
+    });
+}
+
+#[gpui::test]
+fn italic_text_past_ascii_is_still_shaped(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let text = Rope::from("a caf\u{e9} by the harbor");
+        let mut wrapper = TextWrapper::new(font("test"), px(14.), Some(px(80.)));
+        wrapper.prepare_if_need(&text, cx);
+        let italic = FontSpan {
+            range: 0..text.len(),
+            weight: None,
+            style: Some(FontStyle::Italic),
+        };
+        STYLED_SHAPES.set(0);
+        wrapper.set_font_spans(Rc::from([italic]), cx);
+        assert!(STYLED_SHAPES.get() > 0);
     });
 }
