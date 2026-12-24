@@ -2487,7 +2487,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.delete_selections(
             false,
             EditIntent::Backspace,
-            |s, offset| s.previous_boundary(offset)..offset,
+            |s, offset| s.previous_character(offset)..offset,
             window,
             cx,
         );
@@ -2497,7 +2497,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.delete_selections(
             false,
             EditIntent::DeleteForward,
-            |s, offset| offset..s.next_boundary(offset),
+            |s, offset| offset..s.next_character(offset),
             window,
             cx,
         );
@@ -4438,10 +4438,24 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.offset_from_utf16(range_utf16.start)..self.offset_from_utf16(range_utf16.end)
     }
 
+    /// The lines hidden with [`Self::set_hidden_lines`] that `line` is one of.
+    fn hidden_lines_with(&self, line: usize) -> Option<&Range<usize>> {
+        self.display_map
+            .hidden_lines()
+            .iter()
+            .find(|lines| lines.contains(&line))
+    }
+
     /// If offset falls on a hidden (folded) line, clamp backward to the end of
     /// the fold header line (last visible position before the fold).
     fn clamp_offset_to_visible_backward(&self, offset: usize) -> usize {
         let line = self.text.offset_to_point(offset).row;
+        if let Some(lines) = self.hidden_lines_with(line) {
+            return match lines.start.checked_sub(1) {
+                Some(above) => self.text.line_end_offset(above),
+                None => self.text.line_start_offset(lines.end),
+            };
+        }
         if self.display_map.is_buffer_line_hidden(line) {
             for fold in self.display_map.folded_ranges() {
                 if line > fold.start_line && line <= fold.end_line {
@@ -4456,6 +4470,13 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// the fold end line (first visible position after the fold).
     fn clamp_offset_to_visible_forward(&self, offset: usize) -> usize {
         let line = self.text.offset_to_point(offset).row;
+        if let Some(lines) = self.hidden_lines_with(line) {
+            return if lines.end < self.text.lines_len() {
+                self.text.line_start_offset(lines.end)
+            } else {
+                self.text.line_end_offset(lines.start.saturating_sub(1))
+            };
+        }
         if self.display_map.is_buffer_line_hidden(line) {
             for fold in self.display_map.folded_ranges() {
                 if line > fold.start_line && line <= fold.end_line {
@@ -4485,14 +4506,22 @@ impl<M: InputModeKind> InputBaseState<M> {
     }
 
     pub(super) fn previous_boundary(&self, offset: usize) -> usize {
-        let offset =
-            self.cursor_boundary(previous_grapheme_boundary(&self.text, offset), Bias::Left);
-        self.clamp_offset_to_visible_backward(offset)
+        self.clamp_offset_to_visible_backward(self.previous_character(offset))
     }
 
     pub(super) fn next_boundary(&self, offset: usize) -> usize {
-        let offset = self.cursor_boundary(next_grapheme_boundary(&self.text, offset), Bias::Right);
-        self.clamp_offset_to_visible_forward(offset)
+        self.clamp_offset_to_visible_forward(self.next_character(offset))
+    }
+
+    /// The offset one character back, on a hidden line too. A deletion goes by
+    /// this, or a single key beside hidden lines would take all of them.
+    fn previous_character(&self, offset: usize) -> usize {
+        self.cursor_boundary(previous_grapheme_boundary(&self.text, offset), Bias::Left)
+    }
+
+    /// The offset one character on, as [`Self::previous_character`] is back.
+    fn next_character(&self, offset: usize) -> usize {
+        self.cursor_boundary(next_grapheme_boundary(&self.text, offset), Bias::Right)
     }
 
     /// Returns the true to let InputElement to render cursor, when Input is focused and current BlinkCursor is visible.
@@ -11469,6 +11498,69 @@ mod tests {
         assert_eq!(folded(&mut cx), vec![5]);
     }
 
+    /// Lines the owner hides stay hidden while the lines beside them are typed
+    /// into, and the caret steps over them, but no key deletes them unseen.
+    #[gpui::test]
+    fn hidden_lines_stay_out_of_the_way_of_typing_beside_them(cx: &mut TestAppContext) {
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        let input = view.input;
+        let text = "a\nb\nc\nd\ne\nf";
+        let fill = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                input.update(cx, |state, cx| {
+                    state.set_value(text, window, cx);
+                    state.set_hidden_lines(vec![2..4], cx);
+                });
+            });
+            cx.run_until_parked();
+        };
+        let hidden = |cx: &mut VisualTestContext| {
+            input.read_with(cx, |state, _| state.display_map().hidden_lines().to_vec())
+        };
+
+        fill(&mut cx);
+        input.read_with(&cx, |state, _| {
+            let map = state.display_map();
+            assert_eq!(map.display_row_count(), 4);
+            assert!(map.is_buffer_line_hidden(2) && map.is_buffer_line_hidden(3));
+            assert_eq!(map.visible_buffer_lines(0..6), [0, 1, 4, 5]);
+            // From the end of "b" and the start of "e", over "c" and "d".
+            assert_eq!(state.next_boundary(3), 8);
+            assert_eq!(state.previous_boundary(8), 3);
+        });
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_selected_range(3..3, cx);
+                state.insert("x\ny", window, cx);
+            });
+        });
+        assert_eq!(hidden(&mut cx), [3..5]);
+
+        // Backspace at the start of "e" joins it to "d" alone, and shows both.
+        fill(&mut cx);
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_selected_range(8..8, cx);
+                state.backspace(&Backspace, window, cx);
+                assert_eq!(state.value().as_ref(), "a\nb\nc\nde\nf");
+            });
+        });
+        assert_eq!(hidden(&mut cx), [2..3]);
+
+        // Delete at the end of "b" the same way.
+        fill(&mut cx);
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_selected_range(3..3, cx);
+                state.delete(&Delete, window, cx);
+                assert_eq!(state.value().as_ref(), "a\nbc\nd\ne\nf");
+            });
+        });
+        assert_eq!(hidden(&mut cx), [2..3]);
+    }
+
     /// Unfolding at a position opens exactly the folds hiding it.
     ///
     /// A fold keeps its own first and last line visible, so a position on
@@ -15332,6 +15424,53 @@ impl InputBaseState<crate::input::EditorMode> {
         self.display_map.set_folded(start_line, folded);
         cx.notify();
         true
+    }
+
+    /// Hides these buffer lines in place of the ones hidden before, whether or
+    /// not folding is on. No line has to be a fold candidate, or to stay
+    /// visible beside them, and the gutter gets no controls for them.
+    ///
+    /// The text keeps the lines, so search, selection and copying meet them as
+    /// before. An edit moves the hidden lines below it and shows the ones it
+    /// touches. Replacing the whole text shows all of them.
+    pub fn set_hidden_lines(&mut self, lines: Vec<Range<usize>>, cx: &mut Context<Self>) {
+        if self.display_map.set_hidden_lines(lines) {
+            cx.notify();
+        }
+    }
+
+    /// The syntax nodes that hold `offset`, from the outermost in, leaving out
+    /// the one that is the whole text. Empty without a highlighter that parses,
+    /// and until its first parse is done.
+    pub fn enclosing_nodes(&self, offset: usize) -> Vec<crate::input::EnclosingNode> {
+        let Some(highlighter) = self.mode.highlighter() else {
+            return Vec::new();
+        };
+        let highlighter = highlighter.borrow();
+        highlighter
+            .as_ref()
+            .map(|highlighter| highlighter.enclosing_nodes(offset))
+            .unwrap_or_default()
+    }
+
+    /// The syntax styles of `range` in the colors of `resolver`, for a piece of the
+    /// text drawn elsewhere. Empty without a highlighter.
+    ///
+    /// The highlighter keeps the styles of one range at a time, the lines in view.
+    /// Asking for another every frame has it work those out again.
+    pub fn syntax_styles(
+        &self,
+        range: Range<usize>,
+        resolver: &dyn crate::input::HighlightStyleResolver,
+    ) -> Vec<(Range<usize>, gpui::HighlightStyle)> {
+        let Some(highlighter) = self.mode.highlighter() else {
+            return Vec::new();
+        };
+        let highlighter = highlighter.borrow();
+        highlighter
+            .as_ref()
+            .map(|highlighter| highlighter.styles(&range, resolver))
+            .unwrap_or_default()
     }
 
     /// Fold every fold candidate.

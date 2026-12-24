@@ -773,6 +773,7 @@ struct OverviewRulerKey {
     display_rows: usize,
     wrap_width: Option<Pixels>,
     folds: Vec<FoldRange>,
+    hidden_lines: Vec<Range<usize>>,
 }
 
 impl OverviewRulerKey {
@@ -787,6 +788,7 @@ impl OverviewRulerKey {
             && self.display_rows == state.display_map.display_row_count()
             && self.wrap_width == snapshot.wrap_width
             && self.folds.as_slice() == state.display_map.folded_ranges()
+            && self.hidden_lines.as_slice() == state.display_map.hidden_lines()
     }
 }
 
@@ -843,6 +845,7 @@ fn layout_overview_ruler<M: InputModeKind>(
                 display_rows: state.display_map.display_row_count(),
                 wrap_width: snapshot.wrap_width,
                 folds: state.display_map.folded_ranges().to_vec(),
+                hidden_lines: state.display_map.hidden_lines().to_vec(),
             }),
             rows,
         };
@@ -1366,8 +1369,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         }
 
         let line_height_f64 = f64::from(f32::from(line_height));
-        let total_wrapped_lines =
-            state.display_map.wrap_row_count() + state.display_map.spacer_row_count();
+        let total_rows = state.display_map.display_row_count();
         let empty_bottom = empty_bottom_height(
             state.is_code_editor(),
             state.scroll_beyond_last_line,
@@ -1375,7 +1377,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             line_height,
         );
         let scroll_height_f64 = fit_content_height_f64(
-            total_wrapped_lines as f64 * line_height_f64 + f64::from(f32::from(empty_bottom)),
+            total_rows as f64 * line_height_f64 + f64::from(f32::from(empty_bottom)),
             f64::from(f32::from(bounds_size.height)),
             window.scale_factor(),
         );
@@ -1975,13 +1977,9 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
 
         let visible_range = start_line..(end_line + 1 + extra_rows).min(buffer_line_count);
 
-        // Collect non-hidden buffer lines within the visible range
-        let mut visible_buffer_lines = Vec::with_capacity(visible_range.len());
-        for ix in visible_range.clone() {
-            if state.display_map.visible_wrap_row_count_for_buffer_line(ix) > 0 {
-                visible_buffer_lines.push(ix);
-            }
-        }
+        let visible_buffer_lines = state
+            .display_map
+            .visible_buffer_lines(visible_range.clone());
 
         (
             visible_range,
@@ -4345,8 +4343,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         let ghost_line_count = ghost_lines.len();
         let ghost_lines_height = ghost_line_count as f32 * line_height;
 
-        let total_wrapped_lines =
-            state.display_map.wrap_row_count() + state.display_map.spacer_row_count();
+        let total_rows = state.display_map.display_row_count();
         let empty_bottom_height = empty_bottom_height(
             state.is_code_editor(),
             state.scroll_beyond_last_line,
@@ -4358,7 +4355,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         // last content row, so take the max rather than summing — summing
         // left a band of empty space the cursor could never reach.
         let scroll_height_f64 = fit_content_height_f64(
-            total_wrapped_lines as f64 * f64::from(f32::from(line_height))
+            total_rows as f64 * f64::from(f32::from(line_height))
                 + f64::from(f32::from(empty_bottom_height.max(ghost_lines_height))),
             f64::from(f32::from(bounds.size.height)),
             window.scale_factor(),

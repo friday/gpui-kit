@@ -11,8 +11,8 @@ use std::{
 
 use gpui::{HighlightStyle, SharedString, Task};
 use gpui_base::input::{
-    EditorState, FoldRange, HighlightStyleResolver, InputEdit as BaseInputEdit, InputHighlighter,
-    InputHighlighterFactory, RopeExt as _,
+    EditorState, EnclosingNode, FoldRange, HighlightStyleResolver, InputEdit as BaseInputEdit,
+    InputHighlighter, InputHighlighterFactory, RopeExt as _,
 };
 use ropey::{LineType, Rope};
 use tree_sitter::{InputEdit, ParseOptions, Point};
@@ -272,6 +272,29 @@ impl InputHighlighter for TreeSitterInputHighlighter {
             .tree()
             .map(|tree| extract_fold_ranges(tree, text))
             .unwrap_or_default()
+    }
+
+    fn enclosing_nodes(&self, offset: usize) -> Vec<EnclosingNode> {
+        let highlighter = self.inner.borrow();
+        let Some(tree) = highlighter.tree() else {
+            return Vec::new();
+        };
+        let mut nodes = Vec::new();
+        let mut node = tree
+            .root_node()
+            .named_descendant_for_byte_range(offset, offset);
+        while let Some(inner) = node {
+            node = inner.parent();
+            // The outermost node is the whole text.
+            if node.is_some() {
+                nodes.push(EnclosingNode {
+                    kind: inner.kind().to_string().into(),
+                    start_line: inner.start_position().row,
+                });
+            }
+        }
+        nodes.reverse();
+        nodes
     }
 
     fn fold_ranges_for_edit(&self, range: Range<usize>, text: &Rope) -> Vec<FoldRange> {

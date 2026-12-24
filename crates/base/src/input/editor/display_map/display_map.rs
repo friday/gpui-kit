@@ -379,6 +379,42 @@ impl DisplayMap {
         self.rebuild_fold_projection();
     }
 
+    /// Hide these buffer lines in place of the ones hidden before, apart from
+    /// any fold. Returns whether that changed anything.
+    pub(crate) fn set_hidden_lines(&mut self, lines: Vec<Range<usize>>) -> bool {
+        let changed = self.fold_map.set_hidden_lines(lines);
+        if changed {
+            self.rebuild_fold_projection();
+        }
+        changed
+    }
+
+    /// The buffer lines hidden with [`Self::set_hidden_lines`], as the edits
+    /// since have moved them.
+    #[inline]
+    pub fn hidden_lines(&self) -> &[Range<usize>] {
+        self.fold_map.hidden_lines()
+    }
+
+    /// The buffer lines within `lines` that show at least a row.
+    pub(crate) fn visible_buffer_lines(&self, lines: Range<usize>) -> Vec<usize> {
+        let mut visible = Vec::new();
+        let mut line = lines.start;
+        while line < lines.end {
+            // Skipped as a whole, since a frame asks this and thousands of lines
+            // can be hidden between two in view.
+            if let Some(end) = self.fold_map.hidden_lines_end(line) {
+                line = end;
+                continue;
+            }
+            if self.visible_wrap_row_count_for_buffer_line(line) > 0 {
+                visible.push(line);
+            }
+            line += 1;
+        }
+        visible
+    }
+
     /// Get all fold candidates (the ranges that can be folded)
     #[inline]
     pub(crate) fn fold_candidates(&self) -> &[FoldRange] {
@@ -403,7 +439,7 @@ impl DisplayMap {
     /// Must be called with the OLD text (before replacement) and the edit range/new_text
     /// so we can compute which old lines were affected.
     pub fn adjust_folds_for_edit(&mut self, old_text: &Rope, range: &Range<usize>, new_text: &str) {
-        if self.fold_map.folded_ranges().is_empty() && self.fold_map.fold_candidates().is_empty() {
+        if self.fold_map.hides_nothing() && self.fold_map.fold_candidates().is_empty() {
             return;
         }
 
@@ -525,9 +561,9 @@ impl DisplayMap {
     // ==================== Internal Helpers ====================
 
     /// Rebuild fold projection after wrap_map or fold state changes
-    /// Only rebuilds if there are actually folded ranges
+    /// Only rebuilds if there are actually hidden lines
     fn rebuild_fold_projection(&mut self) {
-        if !self.fold_map.folded_ranges().is_empty() {
+        if !self.fold_map.hides_nothing() {
             self.fold_map.rebuild(&self.wrap_map);
         } else {
             // No active folds: identity mapping (wrap_row == display_row).

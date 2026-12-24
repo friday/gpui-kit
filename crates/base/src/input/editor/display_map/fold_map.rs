@@ -47,6 +47,10 @@ pub(super) struct FoldMap {
     /// Subset of candidates, sorted by start_line
     folded: Vec<FoldRange>,
 
+    /// Buffer lines the editor's owner hides, apart from any fold: sorted and
+    /// disjoint.
+    hidden_lines: Vec<Range<usize>>,
+
     /// Flag indicating if the fold projection needs rebuilding
     /// Used for lazy evaluation to avoid expensive rebuilds on every text change
     needs_rebuild: bool,
@@ -57,6 +61,10 @@ pub(super) struct FoldMap {
     /// Cached wrap_row_count from last rebuild
     /// Used to detect if WrapMap changed and rebuild is needed
     cached_wrap_row_count: usize,
+
+    /// The wrapper's version at the last rebuild. A rewrap can move rows from
+    /// one line to another and leave their count as it was.
+    projected_wrap_version: usize,
 }
 
 impl FoldMap {
@@ -67,10 +75,70 @@ impl FoldMap {
             projected_wrap_row_count: 0,
             candidates: Vec::new(),
             folded: Vec::new(),
+            hidden_lines: Vec::new(),
             needs_rebuild: true,
             cached_wrap_row_count: 0,
+            projected_wrap_version: 0,
             version: 0,
         }
+    }
+
+    /// Whether every wrap row is shown.
+    pub(super) fn hides_nothing(&self) -> bool {
+        self.folded.is_empty() && self.hidden_lines.is_empty()
+    }
+
+    /// The buffer lines the owner hides.
+    pub(super) fn hidden_lines(&self) -> &[Range<usize>] {
+        &self.hidden_lines
+    }
+
+    /// Hide these buffer lines in place of the ones hidden before. Returns
+    /// whether that changed anything.
+    pub(super) fn set_hidden_lines(&mut self, mut lines: Vec<Range<usize>>) -> bool {
+        lines.retain(|lines| !lines.is_empty());
+        lines.sort_by_key(|lines| lines.start);
+        if lines == self.hidden_lines {
+            return false;
+        }
+        self.hidden_lines = lines;
+        self.needs_rebuild = true;
+        self.version = self.version.wrapping_add(1);
+        true
+    }
+
+    /// The end of the hidden lines that hold `line`, if any do.
+    pub(super) fn hidden_lines_end(&self, line: usize) -> Option<usize> {
+        let index = self.hidden_lines.partition_point(|lines| lines.end <= line);
+        self.hidden_lines
+            .get(index)
+            .filter(|lines| lines.start <= line)
+            .map(|lines| lines.end)
+    }
+
+    /// Move the hidden lines with an edit. The lines it touched are shown, so
+    /// nothing is ever typed into a line out of sight.
+    fn adjust_hidden_lines(
+        &mut self,
+        edit_start_line: usize,
+        edit_end_line: usize,
+        line_delta: isize,
+    ) {
+        if self.hidden_lines.is_empty() {
+            return;
+        }
+        let moved = |line: usize| line.saturating_add_signed(line_delta);
+        let mut adjusted = Vec::with_capacity(self.hidden_lines.len() + 1);
+        for lines in self.hidden_lines.drain(..) {
+            if lines.start < edit_start_line {
+                adjusted.push(lines.start..lines.end.min(edit_start_line));
+            }
+            if lines.end > edit_end_line + 1 {
+                adjusted.push(moved(lines.start.max(edit_end_line + 1))..moved(lines.end));
+            }
+        }
+        self.hidden_lines = adjusted;
+        self.version = self.version.wrapping_add(1);
     }
 
     /// Update cached wrap_row_count without full rebuild.
@@ -82,7 +150,7 @@ impl FoldMap {
 
     /// Get total number of visible display rows
     pub(super) fn display_row_count(&self) -> usize {
-        if self.folded.is_empty() {
+        if self.hides_nothing() {
             return self.cached_wrap_row_count;
         }
         self.projected_wrap_row_count - self.total_hidden
@@ -98,7 +166,7 @@ impl FoldMap {
     /// Convert wrap_row to display_row
     /// Returns None if the wrap_row is hidden by folding
     pub(super) fn wrap_row_to_display_row(&self, wrap_row: usize) -> Option<usize> {
-        if self.folded.is_empty() {
+        if self.hides_nothing() {
             return if wrap_row < self.cached_wrap_row_count {
                 Some(wrap_row)
             } else {
@@ -123,7 +191,7 @@ impl FoldMap {
 
     /// Convert display_row to wrap_row
     pub(super) fn display_row_to_wrap_row(&self, display_row: usize) -> Option<usize> {
-        if self.folded.is_empty() {
+        if self.hides_nothing() {
             return if display_row < self.cached_wrap_row_count {
                 Some(display_row)
             } else {
@@ -141,7 +209,7 @@ impl FoldMap {
 
     /// Find the nearest visible display_row for a given wrap_row
     pub(super) fn nearest_visible_display_row(&self, wrap_row: usize) -> usize {
-        if self.folded.is_empty() {
+        if self.hides_nothing() {
             return wrap_row.min(self.cached_wrap_row_count.saturating_sub(1));
         }
 
@@ -318,6 +386,7 @@ impl FoldMap {
             }
         }
 
+        self.adjust_hidden_lines(edit_start_line, edit_end_line, line_delta);
         self.needs_rebuild = true;
     }
 
@@ -328,13 +397,18 @@ impl FoldMap {
         let wrap_row_count = wrap_map.wrap_row_count();
 
         // Performance optimization: skip rebuild if nothing changed
-        if !self.needs_rebuild && wrap_row_count == self.cached_wrap_row_count {
+        let wrap_version = wrap_map.wrapper().version();
+        if !self.needs_rebuild
+            && wrap_row_count == self.cached_wrap_row_count
+            && wrap_version == self.projected_wrap_version
+        {
             return;
         }
 
         self.cached_wrap_row_count = wrap_row_count;
+        self.projected_wrap_version = wrap_version;
 
-        if self.folded.is_empty() {
+        if self.hides_nothing() {
             // Fast path: no folds, all wrap rows are visible
             self.set_hidden_rows(wrap_row_count, Vec::new());
             self.needs_rebuild = false;
@@ -342,7 +416,19 @@ impl FoldMap {
         }
 
         // Build set of hidden wrap_row ranges from folded buffer lines
-        let mut hidden_ranges = Vec::new();
+        let first_row_of = |line: usize| {
+            if line < wrap_map.buffer_line_count() {
+                wrap_map.buffer_line_to_first_wrap_row(line)
+            } else {
+                wrap_row_count
+            }
+        };
+        let mut hidden_ranges: Vec<Range<usize>> = self
+            .hidden_lines
+            .iter()
+            .map(|lines| first_row_of(lines.start)..first_row_of(lines.end))
+            .filter(|rows| !rows.is_empty())
+            .collect();
         for fold in &self.folded {
             // Hide wrap rows from (start_line + 1) to (end_line - 1) (inclusive)
             // Both the first line and last line of the fold remain visible
@@ -355,11 +441,7 @@ impl FoldMap {
 
             // Get wrap_row ranges for the hidden buffer lines
             let start_wrap_row = wrap_map.buffer_line_to_first_wrap_row(hide_start_line);
-            let end_wrap_row = if hide_end_line + 1 < wrap_map.buffer_line_count() {
-                wrap_map.buffer_line_to_first_wrap_row(hide_end_line + 1)
-            } else {
-                wrap_row_count
-            };
+            let end_wrap_row = first_row_of(hide_end_line + 1);
 
             if start_wrap_row < end_wrap_row {
                 hidden_ranges.push(start_wrap_row..end_wrap_row);
@@ -490,5 +572,32 @@ mod tests {
                 FoldRange::new(6, 8),
             ]
         );
+    }
+
+    #[test]
+    fn an_edit_moves_the_hidden_lines_and_shows_the_ones_it_touched() {
+        // Lines 5 to 9 are hidden. Each edit is its first and last old line and how many
+        // lines it adds.
+        for (edit, expected) in [
+            // On the line right above, and a line added there.
+            ((4, 4, 0), vec![5..10]),
+            ((4, 4, 1), vec![6..11]),
+            // On the line right below.
+            ((10, 10, 0), vec![5..10]),
+            ((10, 10, 2), vec![5..10]),
+            // The line break above the line below, as Backspace takes at its start.
+            ((9, 10, -1), vec![5..9]),
+            // In the middle.
+            ((7, 7, 0), vec![5..7, 8..10]),
+            ((7, 7, 1), vec![5..7, 9..11]),
+            // Over all of them.
+            ((4, 10, -6), vec![]),
+            ((0, 20, 0), vec![]),
+        ] {
+            let mut fold_map = FoldMap::new();
+            assert!(fold_map.set_hidden_lines(vec![5..10]));
+            fold_map.adjust_folds_for_edit(edit.0, edit.1, edit.2);
+            assert_eq!(fold_map.hidden_lines(), expected, "{edit:?}");
+        }
     }
 }

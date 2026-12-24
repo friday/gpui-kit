@@ -75,6 +75,22 @@ pub trait InputHighlighter {
         let _ = range;
         self.fold_ranges(text)
     }
+
+    /// Return the syntax nodes that hold the byte `offset`, from the outermost
+    /// in, leaving out the one that is the whole text.
+    fn enclosing_nodes(&self, offset: usize) -> Vec<EnclosingNode> {
+        let _ = offset;
+        Vec::new()
+    }
+}
+
+/// A piece of syntax around a place in the text, such as a function.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnclosingNode {
+    /// What the grammar calls it, such as `function_item`.
+    pub kind: SharedString,
+    /// The buffer line it starts on.
+    pub start_line: usize,
 }
 
 pub type InputHighlighterFactory = Rc<dyn Fn(&str) -> Option<Box<dyn InputHighlighter>>>;
