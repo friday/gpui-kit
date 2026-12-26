@@ -11,7 +11,7 @@ use gpui_base::TestSupportExt as _;
 use crate::beyond_window::beyond_window_area;
 use crate::{
     ActiveTheme as _, StyledExt, ThemeStyled as _,
-    input::{EditorState, popovers::render_markdown},
+    input::{EditorState, HoverPopoverSide, popovers::render_markdown},
     scroll::ScrollableElement as _,
 };
 
@@ -262,7 +262,11 @@ impl Element for PopoverSurface {
             .into_any_element();
 
         let size = content.layout_as_root(AvailableSpace::min_size(), window, cx);
-        let y = if size.height <= top_space {
+        let opens_above = match self.editor.read(cx).lsp().hover_popover_side {
+            HoverPopoverSide::Above => size.height <= top_space,
+            HoverPopoverSide::Below => size.height > bottom_space,
+        };
+        let y = if opens_above {
             trigger_bounds.top() - size.height
         } else {
             trigger_bounds.bottom()
@@ -325,8 +329,9 @@ mod tests {
     use super::*;
     use crate::input::Editor;
 
-    /// An editor 60px tall at the top of the window, blank below it.
+    /// An editor 60px tall, blank above and below it.
     struct Probe {
+        top: Pixels,
         state: Entity<EditorState>,
     }
 
@@ -334,6 +339,7 @@ mod tests {
         fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
             div()
                 .size_full()
+                .pt(self.top)
                 .child(div().h(px(60.)).child(Editor::new(&self.state).size_full()))
         }
     }
@@ -351,6 +357,15 @@ mod tests {
     /// A window `height` tall whose editor shows a hover popover over its
     /// first word.
     fn hover(cx: &mut TestAppContext, height: f32) -> (Entity<EditorState>, VisualTestContext) {
+        hover_at(cx, height, 0.)
+    }
+
+    /// The same with the editor `top` down the window.
+    fn hover_at(
+        cx: &mut TestAppContext,
+        height: f32,
+        top: f32,
+    ) -> (Entity<EditorState>, VisualTestContext) {
         cx.update(crate::init);
         let editor_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
         let window = cx.update(|cx| {
@@ -368,7 +383,10 @@ mod tests {
                         let state =
                             cx.new(|cx| EditorState::new(window, cx).default_value("value"));
                         *editor_slot.borrow_mut() = Some(state.clone());
-                        let probe = cx.new(|_| Probe { state });
+                        let probe = cx.new(|_| Probe {
+                            top: px(top),
+                            state,
+                        });
                         cx.new(|cx| crate::Root::new(probe, window, cx))
                     }
                 },
@@ -402,6 +420,33 @@ mod tests {
             gpui_base::test_support::find(window, &[], &ElementId::from("hover-popover-content"))
                 .map(|popover| popover.bounds())
         })
+    }
+
+    /// The popover opens under the text where the editor asks for that, and over
+    /// it where only that side has room.
+    #[gpui::test]
+    fn the_hover_popover_opens_below_where_the_editor_prefers_it(cx: &mut TestAppContext) {
+        for (height, editor_top, below) in [(400., 200., true), (260., 200., false)] {
+            let (state, mut cx) = hover_at(cx, height, editor_top);
+            let word = |cx: &mut VisualTestContext| {
+                cx.update(|_, cx| state.read(cx).range_to_bounds(&(0..5)).unwrap())
+            };
+            let popover_bounds = popover(&mut cx).expect("the popover is shown");
+            assert_eq!(popover_bounds.bottom(), word(&mut cx).top());
+
+            cx.update(|_, cx| {
+                state.update(cx, |state, _| {
+                    state.lsp_mut().hover_popover_side = HoverPopoverSide::Below
+                })
+            });
+            draw(&mut cx, &state);
+            let popover_bounds = popover(&mut cx).expect("the popover is shown");
+            if below {
+                assert_eq!(popover_bounds.top(), word(&mut cx).bottom());
+            } else {
+                assert_eq!(popover_bounds.bottom(), word(&mut cx).top());
+            }
+        }
     }
 
     /// The popover closes on a press outside it, which it listens for inside

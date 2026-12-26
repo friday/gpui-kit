@@ -183,6 +183,18 @@ editor.update(cx, |state, cx| state.show_hover(window, cx));
 
 浮层不等待鼠标悬停的延迟，锚定在光标所在的单词，或 provider 返回的范围上。按 Escape、编辑、移动光标或失去焦点都会关闭它；发生过这些操作后，迟到的结果会被丢弃。禁用、没有 provider 或处于 IME 预编辑状态的 Editor 不会发出请求。
 
+## 悬停浮层的位置
+
+悬停浮层和诊断浮层默认在对应文字的上方打开。设置 `HoverPopoverSide::Below` 后在下方打开。所选一侧空间不足时，浮层会改用另一侧。
+
+```rust
+use gpui_kit::component::input::HoverPopoverSide;
+
+editor.update(cx, |state, _| {
+    state.lsp_mut().hover_popover_side = HoverPopoverSide::Below;
+});
+```
+
 ## 快捷键与矩形列选
 
 以下默认快捷键在编辑器聚焦时生效。macOS 的 Option 对应 Alt 修饰键；Linux 的这些操作不使用 Super/Win。

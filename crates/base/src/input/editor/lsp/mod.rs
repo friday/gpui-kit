@@ -63,6 +63,10 @@ pub struct Lsp {
     /// Display options for the completion popover.
     pub completion_menu: CompletionMenuOptions,
 
+    /// The side of the text its hover popover opens on. The popover of a
+    /// diagnostic opens on the same side.
+    pub hover_popover_side: HoverPopoverSide,
+
     /// Decides which bytes of each completion label the menu paints.
     ///
     /// Defaults to [`highlight_prefix`]. Replace it to paint a contiguous
@@ -93,6 +97,7 @@ impl Default for Lsp {
             definition_provider: None,
             document_color_provider: None,
             completion_menu: CompletionMenuOptions::default(),
+            hover_popover_side: HoverPopoverSide::default(),
             completion_highlighter: Rc::new(highlight_prefix),
             semantic_tokens_provider: None,
             inlay_hint_provider: None,

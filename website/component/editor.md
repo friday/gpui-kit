@@ -242,6 +242,20 @@ caret, or to the range the provider returns. Escape, editing, moving the caret
 and losing focus close it; a late answer is dropped once any of those happened.
 Disabled editors, editors without a provider, and IME preedit issue no request.
 
+## Side of the hover popover
+
+The hover popover, and the one of a diagnostic, open above their text by
+default. `HoverPopoverSide::Below` opens them below it. They take the other side
+where the chosen one has too little room.
+
+```rust
+use gpui_kit::component::input::HoverPopoverSide;
+
+editor.update(cx, |state, _| {
+    state.lsp_mut().hover_popover_side = HoverPopoverSide::Below;
+});
+```
+
 ## Keyboard shortcuts and column selection
 
 These defaults apply while the editor is focused. On macOS, Option is the Alt

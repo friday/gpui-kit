@@ -21,6 +21,20 @@ pub trait HoverProvider {
     ) -> Task<Result<Option<lsp_types::Hover>>>;
 }
 
+/// The side of the text a hover popover opens on.
+///
+/// Where that side has too little room and the other has enough, it opens on
+/// the other one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum HoverPopoverSide {
+    /// Over the text pointed at, which keeps the lines after it in view.
+    #[default]
+    Above,
+    /// Under the text pointed at, which keeps the lines before it, and what
+    /// stands over the editor, in view.
+    Below,
+}
+
 impl InputBaseState<EditorMode> {
     /// Handle hover trigger LSP request.
     pub(super) fn handle_hover_popover(
