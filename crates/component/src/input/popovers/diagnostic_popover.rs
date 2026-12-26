@@ -10,6 +10,7 @@ use crate::{
         EditorState,
         popovers::{Popover, render_markdown},
     },
+    styled::popover_shadow,
 };
 
 pub struct DiagnosticPopover {
@@ -55,8 +56,7 @@ impl Render for DiagnosticPopover {
         .py_0p5()
         .bg(bg)
         .text_color(fg)
-        .border_1()
-        .border_color(border)
+        .shadow(popover_shadow(border, 1.))
         .into_any_element()
     }
 }

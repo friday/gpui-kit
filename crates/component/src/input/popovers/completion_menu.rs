@@ -50,7 +50,7 @@ fn retained_highlight_ranges(
 
 use crate::beyond_window::beyond_window_area;
 use crate::{
-    ActiveTheme, IndexPath, Selectable, ThemeStyled as _, actions, h_flex,
+    ActiveTheme, IndexPath, Selectable, actions, h_flex,
     input::{
         self, EditorState,
         popovers::{CaretAnchoredPopup, editor_popover, render_markdown},
@@ -455,7 +455,6 @@ impl Render for CompletionMenu {
                     .when(vertical_layout, |this| this.flex_col())
                     .child(
                         editor_popover("completion-menu", cx)
-                            .popover_style(cx)
                             .text_sm()
                             // Each virtual row includes the menu's inter-item gap.
                             .pb_0p5()
@@ -476,7 +475,6 @@ impl Render for CompletionMenu {
                         this.child(
                             div().child(
                                 editor_popover("completion-menu", cx)
-                                    .popover_style(cx)
                                     .text_sm()
                                     .w(configured_max)
                                     .px_2()
