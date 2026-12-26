@@ -52,8 +52,7 @@ impl Render for DiagnosticPopover {
             self.diagnostic.range.clone(),
             move |window, cx| render_markdown("message", message.clone(), window, cx),
         )
-        .px_1()
-        .py_0p5()
+        .py_1()
         .bg(bg)
         .text_color(fg)
         .shadow(popover_shadow(border, 1.))

@@ -223,14 +223,18 @@ impl Element for PopoverSurface {
             .unwrap_or_else(|| Bounds::new(Point::default(), window.bounds().size));
 
         // Resolve both constraints against the room before measuring Markdown.
-        // A fixed readable width makes prose wrap, while the single scroll owner
-        // bounds long signatures and documentation without shrinking their rows.
+        // A readable width makes prose wrap, and shorter text gets a smaller box,
+        // while the single scroll owner bounds long signatures and documentation
+        // without shrinking their rows.
         let inset = window.rem_size() * 0.5;
         let max_width = (window.rem_size() * 32.).min((room.size.width - inset * 2).max(px(0.)));
         let top_space = (trigger_bounds.top() - room.top() - inset).max(px(0.));
         let bottom_space = (room.bottom() - trigger_bounds.bottom() - inset).max(px(0.));
         let max_height = (window.rem_size() * 20.).min(top_space.max(bottom_space));
 
+        // The padding scrolls with the text, inside the surface.
+        let mut style = self.style.clone();
+        let padding = std::mem::take(&mut style.padding);
         let editor = self.editor.clone();
         let mut content = div()
             .id("hover-popover-content")
@@ -240,9 +244,9 @@ impl Element for PopoverSurface {
             .font_family(cx.theme().font_family.clone())
             .text_sm()
             .popover_style(cx)
-            .w(max_width)
+            .max_w(max_width)
             .max_h(max_height)
-            .refine_style(&self.style)
+            .refine_style(&style)
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .on_mouse_down_out(move |_, _, cx| {
                 editor.update(cx, |editor, cx| editor.clear_hover_state(cx));
@@ -255,13 +259,21 @@ impl Element for PopoverSurface {
                             .id("hover-popover-body")
                             .test_support()
                             .p_2()
+                            .refine_style(&StyleRefinement {
+                                padding,
+                                ..Default::default()
+                            })
                             .child((self.content_builder)(window, cx)),
                     )
                     .overflow_y_scrollbar(),
             )
             .into_any_element();
 
-        let size = content.layout_as_root(AvailableSpace::min_size(), window, cx);
+        let size = content.layout_as_root(
+            gpui::size(AvailableSpace::MaxContent, AvailableSpace::MinContent),
+            window,
+            cx,
+        );
         let opens_above = match self.editor.read(cx).lsp().hover_popover_side {
             HoverPopoverSide::Above => size.height <= top_space,
             HoverPopoverSide::Below => size.height > bottom_space,
