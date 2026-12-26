@@ -128,6 +128,13 @@ impl TextView {
         self.inner = self.inner.blockquote_style(style);
         self
     }
+    /// Refines the box that holds a horizontal rule's line, such as the room
+    /// above and below it, over the resolved theme or explicit style.
+    /// Unspecified properties are inherited.
+    pub fn rule_style(mut self, style: StyleRefinement) -> Self {
+        self.inner = self.inner.rule_style(style);
+        self
+    }
     /// Sets whether a copied selection carries Markdown source or plain text.
     pub fn selection_format(mut self, value: SelectionFormat) -> Self {
         self.inner = self.inner.selection_format(value);

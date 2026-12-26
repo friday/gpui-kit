@@ -4936,6 +4936,7 @@ impl BlockNode {
                 div()
                     .pt(top)
                     .when(!options.is_last, |this| this.pb(space))
+                    .refine_style(node_cx.style.rule_style())
                     .child(div().bg(node_cx.style.border()).h(px(1.)))
                     .into_any_element()
             }

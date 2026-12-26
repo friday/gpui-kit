@@ -265,6 +265,7 @@ pub struct TextView {
     inline_code_style: Option<StyleRefinement>,
     list_style: Option<StyleRefinement>,
     blockquote_style: Option<StyleRefinement>,
+    rule_style: Option<StyleRefinement>,
     style: StyleRefinement,
     selectable: bool,
     selection_format: SelectionFormat,
@@ -318,6 +319,7 @@ impl TextView {
             inline_code_style: None,
             list_style: None,
             blockquote_style: None,
+            rule_style: None,
             style: StyleRefinement::default(),
             selectable: true,
             selection_format: SelectionFormat::default(),
@@ -347,6 +349,7 @@ impl TextView {
             inline_code_style: None,
             list_style: None,
             blockquote_style: None,
+            rule_style: None,
             style: StyleRefinement::default(),
             state: None,
             selectable: true,
@@ -377,6 +380,7 @@ impl TextView {
             inline_code_style: None,
             list_style: None,
             blockquote_style: None,
+            rule_style: None,
             style: StyleRefinement::default(),
             state: None,
             selectable: true,
@@ -431,6 +435,14 @@ impl TextView {
     /// Unspecified properties are inherited.
     pub fn blockquote_style(mut self, style: StyleRefinement) -> Self {
         self.blockquote_style = Some(style);
+        self
+    }
+
+    /// Refines horizontal rules over the resolved style. See
+    /// [`TextViewStyle::with_rule_style`] for where it applies.
+    /// Unspecified properties are inherited.
+    pub fn rule_style(mut self, style: StyleRefinement) -> Self {
+        self.rule_style = Some(style);
         self
     }
 
@@ -916,7 +928,8 @@ impl Element for TextView {
             text_view_style = &inline_style;
         }
         let block_style;
-        if self.list_style.is_some() || self.blockquote_style.is_some() {
+        if self.list_style.is_some() || self.blockquote_style.is_some() || self.rule_style.is_some()
+        {
             let mut style = text_view_style.clone();
             if let Some(refinement) = &self.list_style {
                 let mut marker = style.list_style().clone();
@@ -927,6 +940,11 @@ impl Element for TextView {
                 let mut quote = style.blockquote_style().clone();
                 quote.refine(refinement);
                 style = style.with_blockquote_style(quote);
+            }
+            if let Some(refinement) = &self.rule_style {
+                let mut rule = style.rule_style().clone();
+                rule.refine(refinement);
+                style = style.with_rule_style(rule);
             }
             block_style = style;
             text_view_style = &block_style;
@@ -2030,7 +2048,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn list_and_blockquote_view_refinements_keep_unspecified_style_properties(
+    fn list_blockquote_and_rule_view_refinements_keep_unspecified_style_properties(
         cx: &mut TestAppContext,
     ) {
         use super::{TextViewDefaults, TextViewStyle};
@@ -2040,6 +2058,7 @@ mod tests {
                 TextView::new(&self.0)
                     .list_style(StyleRefinement::default().text_color(gpui::blue()))
                     .blockquote_style(StyleRefinement::default().border_color(gpui::blue()))
+                    .rule_style(StyleRefinement::default().pt_0())
                     .into_any_element()
             }
         }
@@ -2051,7 +2070,8 @@ mod tests {
                         .with_list_style(
                             StyleRefinement::default().font_weight(gpui::FontWeight::BOLD),
                         )
-                        .with_blockquote_style(StyleRefinement::default().border_l_4()),
+                        .with_blockquote_style(StyleRefinement::default().border_l_4())
+                        .with_rule_style(StyleRefinement::default().pb_2()),
                 ),
             )
         });
@@ -2068,6 +2088,10 @@ mod tests {
             let quote = style.blockquote_style();
             assert_eq!(quote.border_color, Some(gpui::blue()));
             assert_eq!(quote.border_widths.left, Some(px(4.).into()));
+            assert_eq!(
+                style.rule_style(),
+                &StyleRefinement::default().pt_0().pb_2()
+            );
         });
     }
 

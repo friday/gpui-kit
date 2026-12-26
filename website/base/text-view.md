@@ -452,3 +452,20 @@ blocks inside it. Child blocks keep their own explicit styles, including
 heading and table font sizes. Other element properties apply to the container
 as they do to any `div`. Code blocks, tables, rules, and done tasks keep the
 shared muted and border colors.
+
+## Horizontal rule style
+
+`TextView::rule_style(StyleRefinement)` refines the box that holds a horizontal
+rule's line, resolved like the refinements above. By default the room above and
+below the line is 1.6 times the body font size, and the gap below the block
+before counts toward the room above. Set a smaller top and bottom padding on a
+compact surface. A negative horizontal margin draws the line into the padding
+of the surface. The Base style also exposes `TextViewStyle::with_rule_style`, with a
+`rule_style()` reader.
+
+```rust
+use gpui_kit::{StyleRefinement, Styled as _};
+
+TextView::markdown("notes", "Above\n\n---\n\nBelow")
+    .rule_style(StyleRefinement::default().pt_0().pb_2())
+```

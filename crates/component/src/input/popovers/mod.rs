@@ -44,6 +44,8 @@ pub(super) fn render_markdown(
                         .text_size(rems(0.75)),
                 ),
         )
+        // A line across the popover, close to the text it divides.
+        .rule_style(StyleRefinement::default().pt_0().pb_2().mx(rems(-0.5)))
         // A hover is already one contextual card. Keep fenced signatures
         // highlighted, but omit the repeated per-block language/action header.
         .code_block_actions(|_, _, _| gpui::Empty)

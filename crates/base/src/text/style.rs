@@ -33,6 +33,8 @@ pub struct TextViewStyle {
     list_style: StyleRefinement,
     /// Explicit blockquote refinements, applied after theme and surface colors.
     blockquote_style: StyleRefinement,
+    /// Explicit horizontal rule refinements, applied after its default spacing.
+    rule_style: StyleRefinement,
     /// The table body background, or the theme surface when `None`. Only
     /// [`Self::on_text_color`] sets it, to let a table on an inverted surface
     /// show that surface.
@@ -63,6 +65,7 @@ impl PartialEq for TextViewStyle {
             && self.inline_code_style == other.inline_code_style
             && self.list_style == other.list_style
             && self.blockquote_style == other.blockquote_style
+            && self.rule_style == other.rule_style
             && self.table_background == other.table_background
             && self.table_row_hover == other.table_row_hover
             && self.is_dark == other.is_dark
@@ -111,6 +114,7 @@ impl TextViewStyle {
             inline_code_style: StyleRefinement::default(),
             list_style: StyleRefinement::default(),
             blockquote_style: StyleRefinement::default(),
+            rule_style: StyleRefinement::default(),
             table_background: None,
             table_row_hover: None,
             is_dark,
@@ -238,6 +242,18 @@ impl TextViewStyle {
     /// defaults, and explicit refinements also take precedence on inverted surfaces.
     pub fn with_blockquote_style(mut self, style: StyleRefinement) -> Self {
         self.blockquote_style = style;
+        self
+    }
+
+    /// Refines the box that holds a horizontal rule's line.
+    ///
+    /// Its default padding makes the room above and below the line 1.6 times
+    /// the body font size, where the gap below the block before counts toward
+    /// the room above. A smaller top and bottom padding suits a compact
+    /// surface, and a negative horizontal margin draws the line into the
+    /// padding of the surface.
+    pub fn with_rule_style(mut self, style: StyleRefinement) -> Self {
+        self.rule_style = style;
         self
     }
 
@@ -380,6 +396,11 @@ impl TextViewStyle {
     /// Explicit blockquote refinements.
     pub fn blockquote_style(&self) -> &StyleRefinement {
         &self.blockquote_style
+    }
+
+    /// Explicit horizontal rule refinements.
+    pub fn rule_style(&self) -> &StyleRefinement {
+        &self.rule_style
     }
 
     /// Whether content-specific assets should use their dark variant.
