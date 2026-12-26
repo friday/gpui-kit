@@ -1,9 +1,9 @@
 use std::{ops::Range, rc::Rc};
 
 use gpui::{
-    Action, AnyElement, App, AppContext, Context, DismissEvent, Empty, Entity, EventEmitter,
-    HighlightStyle, InteractiveElement as _, IntoElement, ParentElement, Pixels, Render,
-    RenderOnce, SharedString, Styled, StyledText, Subscription, WeakEntity, Window, div,
+    Action, AnyElement, App, AppContext, AvailableSpace, Context, DismissEvent, Empty, Entity,
+    EventEmitter, HighlightStyle, InteractiveElement as _, IntoElement, ParentElement, Pixels,
+    Render, RenderOnce, SharedString, Styled, StyledText, Subscription, WeakEntity, Window, div,
     prelude::FluentBuilder, px, rems,
 };
 use gpui_base::TestSupportExt as _;
@@ -48,12 +48,11 @@ fn retained_highlight_ranges(
     merged
 }
 
-use crate::beyond_window::beyond_window_area;
 use crate::{
     ActiveTheme, IndexPath, Selectable, actions, h_flex,
     input::{
         self, EditorState,
-        popovers::{CaretAnchoredPopup, editor_popover, render_markdown},
+        popovers::{CaretAnchoredPopup, PopupRoom, editor_popover, render_markdown},
     },
     label::Label,
     list::{List, ListDelegate, ListEvent, ListState},
@@ -158,13 +157,21 @@ impl RenderOnce for CompletionMenuItem {
                     .w_full()
                     .gap_3()
                     .justify_between()
-                    .child(StyledText::new(item.label.clone()).with_highlights(highlights))
+                    .child(
+                        div()
+                            .flex_none()
+                            .max_w_full()
+                            .truncate()
+                            .child(StyledText::new(item.label.clone()).with_highlights(highlights)),
+                    )
                     .when_some(item.detail.as_ref(), |this, detail| {
                         this.child(
                             Label::new(detail.clone())
                                 .text_color(cx.theme().muted_foreground)
                                 .when(deprecated, |this| this.line_through())
-                                .italic(),
+                                .italic()
+                                .min_w_0()
+                                .truncate(),
                         )
                     }),
             )
@@ -435,11 +442,24 @@ impl Render for CompletionMenu {
             self.editor.clone(),
             move |anchor, window, cx| {
                 // `anchor` is in window coordinates, from the current frame.
-                let right = beyond_window_area(window)
-                    .map_or(window.bounds().size.width, |area| area.right());
-                let max_width = configured_max.min(right - anchor.x);
+                let room = PopupRoom::of(window);
+                let max_width = configured_max.min(room.width());
                 let vertical_layout =
-                    anchor.x + configured_max + POPOVER_GAP + configured_max + POPOVER_GAP > right;
+                    configured_max + POPOVER_GAP + configured_max > room.width_from(anchor.x);
+                let menu_surface = |cx: &App| {
+                    // In a row of its own it is as wide as its items, where a
+                    // column would stretch it to its maximum width.
+                    div().flex().child(
+                        editor_popover("completion-menu", cx)
+                            .text_sm()
+                            // Each virtual row includes the menu's inter-item gap.
+                            .pb_0p5()
+                            .test_support()
+                            .max_w(max_width)
+                            .min_w(px(120.))
+                            .child(List::new(&list).max_h(MAX_MENU_HEIGHT)),
+                    )
+                };
 
                 let selected_documentation = list
                     .read(cx)
@@ -453,30 +473,38 @@ impl Render for CompletionMenu {
                     .gap(POPOVER_GAP)
                     .items_start()
                     .when(vertical_layout, |this| this.flex_col())
-                    .child(
-                        editor_popover("completion-menu", cx)
-                            .text_sm()
-                            // Each virtual row includes the menu's inter-item gap.
-                            .pb_0p5()
-                            .test_support()
-                            .max_w(max_width)
-                            .min_w(px(120.))
-                            .child(List::new(&list).max_h(MAX_MENU_HEIGHT)),
-                    )
+                    .child(menu_surface(cx))
                     .when_some(selected_documentation, |this, documentation| {
                         let mut doc = match documentation {
                             lsp_types::Documentation::String(s) => s,
                             lsp_types::Documentation::MarkupContent(mc) => mc.value,
                         };
+                        let mut width = configured_max;
                         if vertical_layout {
                             doc = doc.split("\n").next().unwrap_or_default().to_string();
+                            // As wide as fits under the menu, so that going to
+                            // an item with documentation leaves the menu in
+                            // its place.
+                            let menu_width = menu_surface(cx)
+                                .into_any_element()
+                                .layout_as_root(
+                                    gpui::size(
+                                        AvailableSpace::MaxContent,
+                                        AvailableSpace::MaxContent,
+                                    ),
+                                    window,
+                                    cx,
+                                )
+                                .width;
+                            let left = room.left(anchor.x, menu_width);
+                            width = width.min(room.width_from(left));
                         }
 
                         this.child(
                             div().child(
                                 editor_popover("completion-menu", cx)
                                     .text_sm()
-                                    .w(configured_max)
+                                    .w(width)
                                     .px_2()
                                     .child(render_markdown("doc", doc, window, cx)),
                             ),
@@ -564,5 +592,73 @@ mod tests {
             assert_eq!(completion.items[0].label, "const");
         });
         drop(menu);
+    }
+
+    /// Near the right edge the menu keeps its width and stays in one place,
+    /// also when the picked item has documentation to show under it.
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn the_menu_moves_left_of_the_caret_near_the_right_edge(cx: &mut gpui::TestAppContext) {
+        use gpui::{ElementId, size};
+
+        struct Probe(Entity<EditorState>);
+        impl Render for Probe {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                input::Editor::new(&self.0).size_full()
+            }
+        }
+
+        cx.update(crate::init);
+        let text = "a ".repeat(22);
+        let caret = text.len();
+        let mut state = None;
+        let window = cx.open_window(size(px(500.), px(400.)), |window, cx| {
+            let editor = cx.new(|cx| EditorState::new(window, cx).default_value(text));
+            state = Some(editor.clone());
+            let probe = cx.new(|_| Probe(editor));
+            crate::Root::new(probe, window, cx)
+        });
+        let state = state.unwrap();
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let menu_with = |documentation: Option<&str>, cx: &mut gpui::VisualTestContext| {
+            let item = CompletionItem {
+                label: "to_lowercase".into(),
+                detail: Some("fn(&self) -> String".into()),
+                documentation: documentation
+                    .map(|words| lsp_types::Documentation::String(words.into())),
+                ..Default::default()
+            };
+            cx.update(|window, cx| {
+                state.update(cx, |state, cx| {
+                    state.focus(window, cx);
+                    state.set_selected_range(caret..caret, cx);
+                    state.present_completion_items(caret, "", vec![item], cx);
+                });
+            });
+            for _ in 0..3 {
+                cx.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                });
+            }
+            cx.update(|window, _| {
+                gpui_base::test_support::find(window, &[], &ElementId::from("completion-menu"))
+                    .map(|menu| menu.bounds())
+            })
+            .expect("the menu is shown")
+        };
+
+        let menu = menu_with(None, cx);
+        let caret_left = cx.read(|cx| {
+            let geometry = state.read(cx).prepaint_caret_geometry().unwrap();
+            geometry.cursor_bounds().left()
+        });
+        assert!(
+            menu.left() < caret_left - px(20.),
+            "{menu:?} {caret_left:?}"
+        );
+        assert_eq!(menu.right(), px(492.));
+        assert!(menu.size.width > px(200.), "{menu:?}");
+        assert_eq!(menu_with(Some(&"Says more. ".repeat(20)), cx), menu);
     }
 }
