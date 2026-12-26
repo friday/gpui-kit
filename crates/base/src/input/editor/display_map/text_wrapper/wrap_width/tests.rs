@@ -8,7 +8,7 @@ use super::super::{
 };
 use super::*;
 use crate::input::RopeExt as _;
-use gpui::{App, FontStyle, TestAppContext, font};
+use gpui::{App, FontStyle, FontWeight, TestAppContext, font};
 use ropey::Rope;
 use std::{ops::Range, rc::Rc};
 use unicode_segmentation::UnicodeSegmentation as _;
@@ -908,5 +908,49 @@ fn italic_text_past_ascii_is_still_shaped(cx: &mut TestAppContext) {
         STYLED_SHAPES.set(0);
         wrapper.set_font_spans(Rc::from([italic]), cx);
         assert!(STYLED_SHAPES.get() > 0);
+    });
+}
+
+/// The bold of a title must not reach the lines of the text that replaces it. They would be
+/// measured in bold, and once more after the bold is put on the new title.
+#[gpui::test]
+fn replacing_the_text_measures_its_new_lines_once_and_without_the_old_bold(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| {
+        let line = "a café in the body that is long enough to wrap at this width\n";
+        let old = Rope::from(format!("An old résumé\n{}", line.repeat(3)));
+        let new = Rope::from(format!("A new résumé of the text\n{}", line.repeat(300)));
+        // Past ASCII, bold text is always measured as drawn, whatever font the test runs with.
+        let bold_title = |text: &Rope| -> Rc<[FontSpan]> {
+            Rc::from([FontSpan {
+                range: 0..text.line_end_offset(0),
+                weight: Some(FontWeight::BOLD),
+                style: None,
+            }])
+        };
+        let mut wrapper = TextWrapper::new(font("Helvetica"), px(14.), Some(px(120.)));
+        wrapper.prepare_if_need(&old, cx);
+        wrapper.set_font_spans(bold_title(&old), cx);
+
+        MEASURED_LINES.set(0);
+        STYLED_SHAPES.set(0);
+        wrapper.adjust_font_spans(&(0..old.len()), new.len());
+        wrapper.update(&new, &(0..old.len()), &new, cx);
+        assert_eq!(STYLED_SHAPES.get(), 0);
+        let title = bold_title(&new);
+        wrapper.set_font_spans(title.clone(), cx);
+        assert!(STYLED_SHAPES.get() > 0, "the title is measured in bold");
+        let lines = new.lines_len();
+        assert!(
+            MEASURED_LINES.get() <= lines + 1,
+            "{} measured for {lines} lines",
+            MEASURED_LINES.get()
+        );
+
+        let mut cold = TextWrapper::new(font("Helvetica"), px(14.), Some(px(120.)));
+        cold.font_spans = title;
+        cold.prepare_if_need(&new, cx);
+        assert_eq!(rows(&wrapper), rows(&cold));
     });
 }

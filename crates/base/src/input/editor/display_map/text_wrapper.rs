@@ -1331,6 +1331,11 @@ impl TextWrapper {
 
     /// Move the font spans over an edit of `range` into `new_len` bytes, the way text
     /// decorations move, so that only spans their owner changes need another wrap.
+    ///
+    /// A span the edit replaces whole is dropped, though its decoration grows over the new text.
+    /// The owner of a decoration sets it again after replacing the text, so following it here
+    /// would wrap every new line in a font few of them keep. Where the decoration does stay,
+    /// [`Self::set_font_spans`] sees the difference before the next draw and wraps again.
     pub(crate) fn adjust_font_spans(&mut self, range: &Range<usize>, new_len: usize) {
         if self.font_spans.is_empty() {
             return;
@@ -1338,6 +1343,7 @@ impl TextWrapper {
         self.font_spans = self
             .font_spans
             .iter()
+            .filter(|span| range.start > span.range.start || range.end < span.range.end)
             .filter_map(|span| {
                 let range =
                     crate::input::decorations::adjust_range_for_edit(&span.range, range, new_len);
@@ -2618,6 +2624,13 @@ mod tests {
         // A span whose text is deleted is dropped; one deleted in part shrinks.
         wrapper.adjust_font_spans(&(4..15), 0);
         assert_eq!(&*wrapper.font_spans, &[bold(4..5)]);
+        // One typed into from its middle to past its end keeps what is left of it.
+        wrapper.font_spans = Rc::from([bold(2..6)]);
+        wrapper.adjust_font_spans(&(3..8), 4);
+        assert_eq!(&*wrapper.font_spans, &[bold(2..7)]);
+        // One replaced whole is dropped, where the decoration grows over the new text.
+        wrapper.adjust_font_spans(&(2..7), 100);
+        assert_eq!(&*wrapper.font_spans, &[]);
     }
 
     /// The longest-row summary stays exact when the previously-longest line is shrunk.
