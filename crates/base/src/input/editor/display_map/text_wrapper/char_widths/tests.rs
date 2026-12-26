@@ -295,7 +295,8 @@ fn new_characters_are_measured_sixteen_to_a_shaping_call() {
         )
         .unwrap();
     assert_eq!(widths.width(0..line.len()), shaper(&line));
-    assert_eq!(batches.get(), 3);
+    // The last call reads where the glyphs of the line itself stand.
+    assert_eq!(batches.get(), 3 + 1);
 }
 
 #[test]
@@ -465,4 +466,135 @@ fn release_excess_drops_only_oversized_buffers() {
     chars.release_excess();
     assert_eq!(chars.prefix.capacity(), 0);
     assert!(chars.tabs.capacity() >= 8);
+}
+
+/// Passes `line` with `measure` as the shaper, and returns the number of times it was shaped.
+/// `None` when the line is left to the shaped path.
+fn comparisons(
+    chars: &mut CharWidths,
+    line: &str,
+    measure: impl Fn(&str) -> Pixels,
+) -> Option<usize> {
+    let calls = Cell::new(0);
+    let mut counted = |text: &str| {
+        calls.set(calls.get() + 1);
+        measure(text)
+    };
+    let mut starts = |text: &str| starts_from(&measure, text);
+    chars
+        .line_widths(line, &monospace(), px(TAB_STOP), &mut counted, &mut starts)
+        .map(|_| ())?;
+    Some(calls.get())
+}
+
+#[test]
+fn a_line_of_neighbors_seen_before_is_not_shaped() {
+    let mut chars = CharWidths::default();
+    assert_eq!(comparisons(&mut chars, "żółw i łoś", shaper), Some(1));
+    assert_eq!(comparisons(&mut chars, "łoś i żółw", shaper), Some(1));
+    // Other lines, made of the pairs of the first two.
+    assert_eq!(comparisons(&mut chars, "żółw i żółw", shaper), Some(0));
+    assert_eq!(comparisons(&mut chars, "123 i łoś", shaper), Some(0));
+    // One new pair is enough for a comparison.
+    assert_eq!(comparisons(&mut chars, "żółw i śoł", shaper), Some(1));
+}
+
+#[test]
+fn neighbors_that_change_width_are_always_shaped() {
+    // `ДЖ` is drawn closer and `ЖД` wider by as much, so the sum of a line with both is right.
+    let kerned = |text: &str| {
+        let closer = text.matches("ДЖ").count() as f32;
+        shaper(text) - px(closer) + px(text.matches("ЖД").count() as f32)
+    };
+    let mut chars = CharWidths::default();
+    assert_eq!(comparisons(&mut chars, "аДЖДа", kerned), Some(1));
+    for _ in 0..2 {
+        assert_eq!(comparisons(&mut chars, "аДЖ", kerned), None);
+        assert_eq!(comparisons(&mut chars, "ЖДа", kerned), None);
+    }
+}
+
+#[test]
+fn neighbors_that_change_width_once_are_not_trusted_after() {
+    // A pair that changes width only in front of a third letter.
+    let joined = |text: &str| shaper(text) - px(text.matches("éàü").count() as f32);
+    let mut chars = CharWidths::default();
+    assert_eq!(comparisons(&mut chars, "éàé", joined), Some(1));
+    assert_eq!(comparisons(&mut chars, "éàü", joined), None);
+    assert_eq!(comparisons(&mut chars, "àüé", joined), Some(1));
+    assert_eq!(comparisons(&mut chars, "ééàü", joined), None);
+}
+
+#[test]
+fn symbols_a_font_joins_are_not_known_by_their_pairs() {
+    // These three become one shape, and no two of them do.
+    let ligature = |text: &str| shaper(text) - px(text.matches("«—»").count() as f32);
+    let mut chars = CharWidths::default();
+    assert_eq!(comparisons(&mut chars, "a«—a", ligature), Some(1));
+    assert_eq!(comparisons(&mut chars, "a—»a", ligature), Some(1));
+    assert_eq!(comparisons(&mut chars, "aa—»a«—aa", ligature), Some(0));
+    assert_eq!(comparisons(&mut chars, "a«—»a", ligature), None);
+}
+
+#[test]
+fn letters_of_a_proportional_font_are_always_compared() {
+    // Greek is drawn by another font, whose letters are not one column wide.
+    let greek = |text: &str| {
+        let letters = text.chars().filter(|c| ('α'..='ω').contains(c)).count();
+        shaper(text) + px(letters as f32 * 0.5)
+    };
+    let mut chars = CharWidths::default();
+    assert_eq!(comparisons(&mut chars, "αβα", greek), Some(1));
+    assert_eq!(comparisons(&mut chars, "αβαβα", greek), Some(1));
+}
+
+#[test]
+fn cjk_text_of_two_scripts_is_always_compared() {
+    // As Core Text does, a comma after Hangul is as wide as Hangul, but not after a bracket.
+    let fallback =
+        |text: &str| shaper(text) - px(if text.starts_with("한，") { 1.0 } else { 0.0 });
+    let mut chars = CharWidths::default();
+    assert_eq!(comparisons(&mut chars, "（한，", fallback), Some(1));
+    assert_eq!(comparisons(&mut chars, "한，", fallback), None);
+    // One script at a time, two neighbors are enough.
+    assert_eq!(comparisons(&mut chars, "한글 中文", fallback), Some(1));
+    assert_eq!(comparisons(&mut chars, "中文 한글", fallback), Some(1));
+    assert_eq!(comparisons(&mut chars, "中文 中文 한글", fallback), Some(0));
+}
+
+#[test]
+fn a_tab_after_wide_text_is_always_compared() {
+    let mut chars = CharWidths::default();
+    assert_eq!(comparisons(&mut chars, "\t中a", shaper), Some(1));
+    assert_eq!(comparisons(&mut chars, "\t\t中a", shaper), Some(0));
+    assert_eq!(comparisons(&mut chars, "中a\ta", shaper), Some(1));
+    assert_eq!(comparisons(&mut chars, "中a\taa", shaper), Some(1));
+}
+
+/// A shaper with every kind of change the neighbors must not miss: kerning both ways, symbols
+/// that join three at a time, and a full stop that depends on what stands before the comma.
+#[test]
+fn known_neighbors_pass_only_lines_the_shaper_agrees_with() {
+    let changed = |text: &str| {
+        let count = |part: &str| text.matches(part).count() as f32;
+        shaper(text) - px(count("ДЖ")) + px(count("ЖД")) - px(count("«—»")) - px(count("中、。"))
+    };
+    let words = [
+        "a", " ", "é", "ł", "Д", "Ж", "д", "«", "—", "»", "中", "、", "。", "한", "あ", "->",
+    ];
+    let mut chars = CharWidths::default();
+    let mut rng = Lcg(11);
+    let mut trusted = 0;
+    for _ in 0..20_000 {
+        let len = 1 + rng.next(12);
+        let line: String = (0..len).map(|_| words[rng.next(words.len())]).collect();
+        if is_printable_ascii(&line) {
+            continue;
+        }
+        if let Some(shaped) = comparisons(&mut chars, &line, changed) {
+            assert_eq!(shaper(&line), changed(&line), "{line:?}");
+            trusted += usize::from(shaped == 0);
+        }
+    }
+    assert!(trusted > 1000, "only {trusted} lines were passed unshaped");
 }

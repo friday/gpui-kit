@@ -2,10 +2,11 @@
 //!
 //! In a monospace font the width of a line is the sum of the advances of its characters, so a
 //! line made only of characters that never combine with a neighbor can be measured without
-//! shaping every prefix of it. New characters are shaped once, many to a shaping call, and each
-//! distinct line is compared with the shaper once, so a wrong sum is caught before a break could
-//! move. Lines of printable ASCII and tabs share one such comparison, because their widths come
-//! from the checked monospace table.
+//! shaping every prefix of it. New characters are shaped once, many to a shaping call, and a
+//! line is compared with the shaper once, so a wrong sum is caught before a break could move.
+//! Lines of printable ASCII and tabs share one such comparison, because their widths come from
+//! the checked monospace table. A line whose every pair of neighbors is known from compared lines
+//! needs none of its own, see [`Neighbors`].
 
 use std::{
     collections::HashMap,
@@ -26,6 +27,9 @@ const MAX_RETAINED_ENTRIES: usize = 64 * 1024;
 
 /// Checked lines remembered before the record is cleared.
 const MAX_CHECKED_LINES: usize = 1 << 20;
+
+/// Neighbors remembered before the record is cleared.
+const MAX_NEIGHBORS: usize = 1 << 20;
 
 /// How far a character's eight-fold run may differ from eight times its single advance, in pixels.
 const ADVANCE_TOLERANCE: f64 = 0.01;
@@ -55,6 +59,7 @@ pub(super) struct CharWidths {
     /// Advance of each other eligible character. `None` marks a character that failed the check.
     others: HashMap<char, Option<f64>>,
     checks: LineChecks,
+    neighbors: Neighbors,
     /// Result of the one check that covers every line of printable ASCII and tabs. `None` until
     /// the first such line.
     ascii_tabs_check: Option<bool>,
@@ -106,33 +111,32 @@ impl CharWidths {
         if self.ascii.is_none() {
             self.ascii = Some(monospace.advance());
         }
-        let ascii_and_tabs = self.fill_prefix(line, shaped, glyph_starts)?;
-        let passed = if ascii_and_tabs {
-            self.passes_ascii_tabs_check(line, tab_stop, shaped)
-        } else {
-            self.passes_line_check(line, tab_stop, shaped)
+        let passed = match self.fill_prefix(line, shaped, glyph_starts)? {
+            Check::AsciiAndTabs => self.passes_ascii_tabs_check(line, tab_stop, shaped),
+            Check::Neighbors => self.passes_neighbor_check(line, tab_stop, shaped, glyph_starts),
+            Check::Line => self.passes_line_check(line, tab_stop, shaped),
         };
         passed.then(|| self.view(tab_stop))
     }
 
     /// Fill `prefix` and `tabs` for `line`, measuring characters not seen before.
     ///
-    /// Returns whether the line is only printable ASCII and tabs, or `None` when the line holds a
-    /// character that must be shaped.
+    /// Returns how the line must be checked, or `None` when it holds a character that must be
+    /// shaped.
     fn fill_prefix(
         &mut self,
         line: &str,
         shaped: &mut impl FnMut(&str) -> Pixels,
         glyph_starts: &mut impl FnMut(&str) -> Vec<Pixels>,
-    ) -> Option<bool> {
+    ) -> Option<Check> {
         match self.sum_known(line) {
-            Summed::Done { ascii_and_tabs } => return Some(ascii_and_tabs),
+            Summed::Done(check) => return Some(check),
             Summed::Ineligible => return None,
             Summed::Unmeasured => {}
         }
         self.measure_new(shaped, glyph_starts);
         match self.sum_known(line) {
-            Summed::Done { ascii_and_tabs } => Some(ascii_and_tabs),
+            Summed::Done(check) => Some(check),
             Summed::Ineligible | Summed::Unmeasured => None,
         }
     }
@@ -150,16 +154,40 @@ impl CharWidths {
         self.unmeasured.clear();
         self.prefix.push(0.0);
         let mut sum = 0.0;
-        let mut ascii_and_tabs = true;
+        let mut check = Check::AsciiAndTabs;
+        let mut cjk_run: Option<(CjkScript, f64)> = None;
         for (offset, c) in line.char_indices() {
             if c == '\t' {
                 self.tabs.push(offset);
+                cjk_run = None;
+                // The width before this tab may be any fraction of a stop, so a rounding step
+                // can move the tab a whole stop. Neighbors say nothing of that.
+                if check != Check::AsciiAndTabs {
+                    check = Check::Line;
+                }
             } else if matches!(c, ' '..='~') {
+                cjk_run = None;
                 sum += ascii;
             } else if is_fast_char(c) {
-                ascii_and_tabs = false;
+                if check == Check::AsciiAndTabs {
+                    check = Check::Neighbors;
+                }
                 match self.others.get(&c) {
-                    Some(Some(advance)) => sum += advance,
+                    Some(&Some(advance)) => {
+                        sum += advance;
+                        let own_font = if let Some(script) = CjkScript::of(c) {
+                            let (first_script, first_advance) =
+                                *cjk_run.get_or_insert((script, advance));
+                            script == first_script
+                                && (advance - first_advance).abs() <= ADVANCE_TOLERANCE
+                        } else {
+                            cjk_run = None;
+                            (advance - ascii).abs() <= ADVANCE_TOLERANCE
+                        };
+                        if !own_font {
+                            check = Check::Line;
+                        }
+                    }
                     Some(None) => return Summed::Ineligible,
                     None => self.unmeasured.push(c),
                 }
@@ -173,7 +201,7 @@ impl CharWidths {
             }
         }
         if self.unmeasured.is_empty() {
-            Summed::Done { ascii_and_tabs }
+            Summed::Done(check)
         } else {
             Summed::Unmeasured
         }
@@ -276,6 +304,48 @@ impl CharWidths {
         passed
     }
 
+    /// Whether `line` is measured correctly, shaping it only when it holds neighbors not known to
+    /// keep their widths next to each other.
+    fn passes_neighbor_check(
+        &mut self,
+        line: &str,
+        tab_stop: Pixels,
+        shaped: &mut impl FnMut(&str) -> Pixels,
+        glyph_starts: &mut impl FnMut(&str) -> Vec<Pixels>,
+    ) -> bool {
+        let key = hash(line);
+        if let Some(&passed) = self.checks.results.get(&key) {
+            return passed;
+        }
+        // The tabs of this line follow only spaces and other ASCII, whose tab stop arithmetic one
+        // comparison covers.
+        let tabs_known = self.tabs.is_empty() || self.ascii_tabs_check == Some(true);
+        if tabs_known && self.neighbors.all_keep_their_widths(line) {
+            return true;
+        }
+        let passed = self.passes_line_check(line, tab_stop, shaped);
+        if passed && !self.tabs.is_empty() {
+            self.ascii_tabs_check.get_or_insert(true);
+        }
+        let starts = glyph_starts(line);
+        if starts.len() == line.chars().count() + 1 {
+            let changed: Vec<usize> = line
+                .char_indices()
+                .zip(starts.windows(2))
+                .filter(|&((offset, c), pair)| {
+                    let drawn = f64::from(f32::from(pair[1])) - f64::from(f32::from(pair[0]));
+                    let summed = self.prefix[offset + c.len_utf8()] - self.prefix[offset];
+                    let tolerance =
+                        f64::from(LINE_TOLERANCE.max(f32::from(pair[1]) * LINE_TOLERANCE_RATIO));
+                    c != '\t' && (drawn - summed).abs() > tolerance
+                })
+                .map(|((offset, _), _)| offset)
+                .collect();
+            self.neighbors.record(line, passed, &changed);
+        }
+        passed
+    }
+
     /// Whether the summed width of `line` matches its shaped width, shaping it once per distinct
     /// text. The result does not depend on the wrap width.
     fn passes_line_check(
@@ -284,9 +354,7 @@ impl CharWidths {
         tab_stop: Pixels,
         shaped: &mut impl FnMut(&str) -> Pixels,
     ) -> bool {
-        let mut hasher = DefaultHasher::new();
-        line.hash(&mut hasher);
-        let key = hasher.finish();
+        let key = hash(line);
         if !self.checks.needs_check(key) {
             return self.checks.results[&key];
         }
@@ -316,10 +384,51 @@ impl CharWidths {
     }
 }
 
+/// The scripts of the eligible CJK characters. No other eligible character is drawn in the
+/// columns of a CJK font.
+#[derive(Clone, Copy, PartialEq)]
+enum CjkScript {
+    Han,
+    Kana,
+    Hangul,
+    /// Punctuation and full-width forms.
+    Symbol,
+}
+
+impl CjkScript {
+    fn of(c: char) -> Option<Self> {
+        match c {
+            ..'\u{3000}' => None,
+            '\u{3041}'..='\u{30FC}' => Some(Self::Kana),
+            '\u{3400}'..='\u{9FFF}' => Some(Self::Han),
+            '\u{AC00}'..='\u{D7A3}' => Some(Self::Hangul),
+            _ => Some(Self::Symbol),
+        }
+    }
+}
+
+/// What a summed line is compared with the shaper by.
+#[derive(Clone, Copy, PartialEq)]
+enum Check {
+    /// The line is only printable ASCII and tabs, which share one comparison.
+    AsciiAndTabs,
+    /// The line passes when all its neighbors are known, and is compared otherwise.
+    Neighbors,
+    /// The line is always compared, since more than its neighbors can change its width.
+    ///
+    /// One reason is a letter that is not one column wide. It is drawn in a proportional font,
+    /// which may kern and join by more than one neighbor. Another is an unbroken run of CJK
+    /// characters of more than one script or width. The system draws such a run in several
+    /// fonts, and which one a character gets depends on where the run starts: Core Text draws
+    /// the full stop after Hangul or kana in the font of those, with other widths and kerning
+    /// than its own, unless a bracket stands before both.
+    Line,
+}
+
 /// What `CharWidths::sum_known` found in a line.
 enum Summed {
     /// Every character has an advance, and the buffers are filled.
-    Done { ascii_and_tabs: bool },
+    Done(Check),
     /// The line holds a character that must be shaped.
     Ineligible,
     /// The line holds eligible characters that are not measured yet.
@@ -368,6 +477,78 @@ impl LineChecks {
         }
         self.results.insert(key, passed);
     }
+}
+
+/// Which neighboring characters keep their widths next to each other, learned from the glyphs of
+/// lines compared with the shaper.
+///
+/// A sum can only be wrong where a character changes the width of one beside it, so a line of
+/// known neighbors is as wide as its sum. A file repeats its pairs of characters long before it
+/// repeats its lines, so few lines need a comparison.
+///
+/// Two characters are not enough where a font joins three or more, as programming fonts join
+/// symbols. So a run of symbols is also remembered whole, with the character on each side.
+#[derive(Default)]
+struct Neighbors {
+    /// Whether every character of the text with this hash kept its width in every line compared.
+    /// Once one did not, a later line cannot make it trusted.
+    keep_widths: HashMap<u64, bool>,
+}
+
+impl Neighbors {
+    fn all_keep_their_widths(&self, line: &str) -> bool {
+        neighbors(line).all(|range| self.keep_widths.get(&hash(&line[range])) == Some(&true))
+    }
+
+    /// Remember the neighbors in `line`. `passed` is whether its sum matched the shaper, and
+    /// `changed` holds the offsets of the characters drawn in another width than their own.
+    fn record(&mut self, line: &str, passed: bool, changed: &[usize]) {
+        if self.keep_widths.len() >= MAX_NEIGHBORS {
+            self.keep_widths.clear();
+        }
+        for range in neighbors(line) {
+            let next_changed = changed.partition_point(|&offset| offset < range.start);
+            if changed.get(next_changed).is_some_and(|&at| at < range.end) {
+                self.keep_widths.insert(hash(&line[range]), false);
+            } else if passed && changed.is_empty() {
+                self.keep_widths.entry(hash(&line[range])).or_insert(true);
+            }
+        }
+    }
+}
+
+/// The ranges of `line` that must keep their widths for its sum to be right: every two characters
+/// next to each other, and every run of symbols with the character on each side. Printable ASCII
+/// is left out, since the monospace table was checked with it.
+fn neighbors(line: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+    let firsts = line.char_indices().map(|(offset, _)| offset);
+    let seconds = line.char_indices().skip(1);
+    let pairs = firsts
+        .zip(seconds)
+        .map(|(start, (offset, c))| start..offset + c.len_utf8())
+        .filter(|range| !line[range.clone()].is_ascii());
+    let mut end = 0;
+    let runs = line
+        .split_inclusive(|c| !is_symbol(c))
+        .filter_map(move |piece| {
+            let symbols = piece.trim_end_matches(|c| !is_symbol(c));
+            let start = end;
+            end += piece.len();
+            let before = line[..start].chars().next_back().map_or(0, char::len_utf8);
+            (!symbols.is_ascii()).then_some(start - before..end)
+        });
+    pairs.chain(runs)
+}
+
+/// Whether `c` is neither a letter, a digit, nor the space between words.
+fn is_symbol(c: char) -> bool {
+    !c.is_alphanumeric() && !matches!(c, ' ' | '\t')
+}
+
+fn hash(text: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// Whether `c` is one grapheme cluster on its own that never combines with a neighbor.
